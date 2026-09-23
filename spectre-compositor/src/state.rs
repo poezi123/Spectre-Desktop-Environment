@@ -117,6 +117,7 @@ pub struct Spectre {
     pub idle_inhibitors: Vec<smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>,
     pub last_activity: Instant,
     pub screen_is_dark: bool,
+    pub pointer_settings_changed: bool,
     dark_drawn: bool,
     pub overview: Option<crate::overview::Overview>,
     pub corner_armed: bool,
@@ -132,6 +133,16 @@ pub struct Spectre {
     pub edge_cursor: bool,
     pub window_menu: Option<crate::window_menu::WindowMenu>,
     pub pending_menu_key: Option<smithay::input::keyboard::Keysym>,
+}
+
+pub fn xkb_for(kb: &spectre_config::Keyboard) -> XkbConfig<'_> {
+    XkbConfig {
+        rules: "",
+        model: spectre_config::Keyboard::xkb_field(&kb.model).unwrap_or(""),
+        layout: spectre_config::Keyboard::xkb_field(&kb.layout).unwrap_or(""),
+        variant: spectre_config::Keyboard::xkb_field(&kb.variant).unwrap_or(""),
+        options: spectre_config::Keyboard::xkb_field(&kb.options).map(str::to_owned),
+    }
 }
 
 impl Spectre {
@@ -169,13 +180,7 @@ impl Spectre {
 
         let kb = &config.input.keyboard;
         let (repeat_delay, repeat_rate) = kb.sane_repeat();
-        let xkb = XkbConfig {
-            rules: "",
-            model: spectre_config::Keyboard::xkb_field(&kb.model).unwrap_or(""),
-            layout: spectre_config::Keyboard::xkb_field(&kb.layout).unwrap_or(""),
-            variant: spectre_config::Keyboard::xkb_field(&kb.variant).unwrap_or(""),
-            options: spectre_config::Keyboard::xkb_field(&kb.options).map(str::to_owned),
-        };
+        let xkb = xkb_for(kb);
         let keyboard = seat
             .add_keyboard(xkb, repeat_delay as i32, repeat_rate as i32)
             .or_else(|err| {
@@ -255,6 +260,7 @@ impl Spectre {
             idle_inhibitors: Vec::new(),
             last_activity: Instant::now(),
             screen_is_dark: false,
+            pointer_settings_changed: false,
             dark_drawn: false,
             overview: None,
             corner_armed: false,
@@ -340,6 +346,20 @@ impl Spectre {
     fn build_resize_cursors(config: &Config) -> crate::render::ResizeCursors {
         let (fill, outline) = config.input.cursor.colors(Color::hex(0x000000), Color::hex(0xffffff));
         crate::render::ResizeCursors::new(config.input.cursor.height(config.display.scale), fill, outline)
+    }
+
+    pub fn apply_keyboard(&mut self) {
+        let Some(keyboard) = self.seat.get_keyboard() else {
+            return;
+        };
+        let kb = self.config.input.keyboard.clone();
+        let (delay, rate) = kb.sane_repeat();
+        keyboard.change_repeat_info(rate as i32, delay as i32);
+        if let Err(err) = keyboard.set_xkb_config(self, xkb_for(&kb)) {
+            tracing::warn!(?err, layout = %kb.layout, "this keyboard layout is not known, keeping the old one");
+            return;
+        }
+        tracing::info!(layout = %kb.layout, "keyboard layout changed");
     }
 
     pub fn refresh_cursor(&mut self, previous: &Config) {

@@ -59,6 +59,7 @@ struct Udev {
     shader: Option<PatternShader>,
     cache: RenderCache,
     active: Arc<AtomicBool>,
+    devices: Vec<smithay::reexports::input::Device>,
 }
 
 type Shared = Rc<std::cell::RefCell<Udev>>;
@@ -84,7 +85,7 @@ pub fn run(config: Config) -> anyhow::Result<()> {
 
     scan_connectors(&mut state, &shared)?;
     init_dmabuf(&mut state, &shared);
-    init_input(&mut state, session.clone(), &seat_name)?;
+    init_input(&mut state, session.clone(), &seat_name, &shared)?;
     init_drm_events(&mut state, &shared, drm_notifier)?;
     init_display_changes(&mut state, &seat_name)?;
     init_session_events(&mut state, session_notifier, &shared)?;
@@ -112,6 +113,13 @@ pub fn run(config: Config) -> anyhow::Result<()> {
             return;
         }
         state.refresh();
+        if std::mem::take(&mut state.pointer_settings_changed) {
+            let devices = shared.borrow().devices.clone();
+            for device in &devices {
+                configure_device(device, &state.config);
+            }
+            tracing::info!(devices = devices.len(), "mouse and touchpad settings applied again");
+        }
         if state.take_display_dirty() {
             apply_display(state, &shared);
         }
@@ -158,6 +166,7 @@ fn open_primary_gpu(
             shader,
             cache: RenderCache::default(),
             active: Arc::new(AtomicBool::new(true)),
+            devices: Vec::new(),
         },
         drm_notifier,
     ))
@@ -322,7 +331,9 @@ fn init_input(
     state: &mut Spectre,
     session: LibSeatSession,
     seat_name: &str,
+    shared: &Shared,
 ) -> anyhow::Result<()> {
+    let shared = shared.clone();
     let mut context = Libinput::new_with_udev::<LibinputSessionInterface<LibSeatSession>>(
         session.into(),
     );
@@ -337,6 +348,10 @@ fn init_input(
             if let InputEvent::DeviceAdded { device } = &event {
                 tracing::info!(device = device.name(), "input device added");
                 configure_device(device, &state.config);
+                shared.borrow_mut().devices.push(device.clone());
+            }
+            if let InputEvent::DeviceRemoved { device } = &event {
+                shared.borrow_mut().devices.retain(|known| known != device);
             }
             state.handle_input(event);
         })

@@ -39,6 +39,15 @@ pub enum Field {
     BlankAfter,
     LockAfter,
 
+    KeyboardLayout,
+    RepeatDelay,
+    RepeatRate,
+    PointerSpeed,
+    NaturalScroll,
+    TapToClick,
+    LeftHanded,
+    FocusFollowsMouse,
+
     TerminalFontSize,
     TerminalScrollback,
 
@@ -103,6 +112,10 @@ impl Settings {
 
             Field::TerminalFontSize => Some((MIN_FONT_SIZE, MAX_FONT_SIZE)),
 
+            Field::RepeatDelay => Some((MIN_REPEAT_DELAY as f32, MAX_REPEAT_DELAY as f32)),
+            Field::RepeatRate => Some((MIN_REPEAT_RATE as f32, MAX_REPEAT_RATE as f32)),
+            Field::PointerSpeed => Some((-1.0, 1.0)),
+
             _ => None,
         }
     }
@@ -134,6 +147,12 @@ impl Settings {
             Field::PanelOpacity => self.config.panel.opacity = scaled.max(0.1),
 
             Field::TerminalFontSize => self.config.terminal.font_size = scaled.round(),
+
+            Field::RepeatDelay => self.config.input.keyboard.repeat_delay = pixels(scaled / 10.0) * 10,
+            Field::RepeatRate => self.config.input.keyboard.repeat_rate = pixels(scaled),
+            Field::PointerSpeed => {
+                self.config.input.pointer.accel_speed = (scaled as f64 * 20.0).round() / 20.0
+            }
 
             _ => return false,
         }
@@ -200,6 +219,19 @@ impl Settings {
                     self.row(Field::PanelPosition, "Position", "Screen edge it sits on"),
                     self.row(Field::PanelFloating, "Floating", "Leave a margin around it"),
                     self.row(Field::PanelOpacity, "Opacity", "Background transparency"),
+                ],
+            },
+            Section {
+                title: "Keyboard & Mouse",
+                rows: vec![
+                    self.row(Field::KeyboardLayout, "Keyboard layout", "Which letters the keys type"),
+                    self.row(Field::RepeatDelay, "Repeat delay", "How long a key waits before it repeats"),
+                    self.row(Field::RepeatRate, "Repeat rate", "Letters per second while held"),
+                    self.row(Field::PointerSpeed, "Pointer speed", "How fast the mouse moves"),
+                    self.row(Field::NaturalScroll, "Natural scrolling", "Content follows the fingers"),
+                    self.row(Field::TapToClick, "Tap to click", "On a touchpad"),
+                    self.row(Field::LeftHanded, "Left handed", "Swap the mouse buttons"),
+                    self.row(Field::FocusFollowsMouse, "Focus follows mouse", "The window under the pointer takes the keys"),
                 ],
             },
             Section {
@@ -294,6 +326,38 @@ impl Settings {
                     label: format!("{} px", size.round() as i32),
                 }
             }
+            Field::KeyboardLayout => {
+                let options = layout_options(&cfg.input.keyboard.layout);
+                let index = layout_index(&options, &cfg.input.keyboard.layout);
+                choice(options.iter().map(|(_, name)| name.clone()).collect(), index)
+            }
+            Field::RepeatDelay => {
+                let (delay, _) = cfg.input.keyboard.sane_repeat();
+                let span = (MAX_REPEAT_DELAY - MIN_REPEAT_DELAY) as f32;
+                Control::Slider {
+                    value: (delay.clamp(MIN_REPEAT_DELAY, MAX_REPEAT_DELAY) - MIN_REPEAT_DELAY) as f32 / span,
+                    label: format!("{delay} ms"),
+                }
+            }
+            Field::RepeatRate => {
+                let (_, rate) = cfg.input.keyboard.sane_repeat();
+                let span = (MAX_REPEAT_RATE - MIN_REPEAT_RATE) as f32;
+                Control::Slider {
+                    value: (rate.clamp(MIN_REPEAT_RATE, MAX_REPEAT_RATE) - MIN_REPEAT_RATE) as f32 / span,
+                    label: format!("{rate} / s"),
+                }
+            }
+            Field::PointerSpeed => {
+                let speed = cfg.input.pointer.sane_accel() as f32;
+                Control::Slider {
+                    value: (speed + 1.0) / 2.0,
+                    label: format!("{:+}%", (speed * 100.0).round() as i32),
+                }
+            }
+            Field::NaturalScroll => Control::Toggle(cfg.input.pointer.natural_scroll),
+            Field::TapToClick => Control::Toggle(cfg.input.pointer.tap_to_click),
+            Field::LeftHanded => Control::Toggle(cfg.input.pointer.left_handed),
+            Field::FocusFollowsMouse => Control::Toggle(cfg.input.pointer.focus_follows_mouse),
             Field::BlankAfter => choice(
                 BLANK_TIMES.iter().map(|(_, name)| (*name).to_owned()).collect(),
                 closest_index(&BLANK_TIMES, cfg.session.blank_after),
@@ -460,6 +524,42 @@ impl Settings {
                 let size = self.config.terminal.font_size() + delta as f32;
                 self.config.terminal.font_size = size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
             }
+            Field::KeyboardLayout => {
+                let options = layout_options(&self.config.input.keyboard.layout);
+                let now = layout_index(&options, &self.config.input.keyboard.layout);
+                let index = wrap(options.len(), now, delta);
+                self.config.input.keyboard.layout = options[index].0.clone();
+                self.config.input.keyboard.variant.clear();
+            }
+            Field::RepeatDelay => {
+                let (delay, _) = self.config.input.keyboard.sane_repeat();
+                let moved = delay as i64 + delta as i64 * 50;
+                self.config.input.keyboard.repeat_delay =
+                    moved.clamp(MIN_REPEAT_DELAY as i64, MAX_REPEAT_DELAY as i64) as u32;
+            }
+            Field::RepeatRate => {
+                let (_, rate) = self.config.input.keyboard.sane_repeat();
+                let moved = rate as i64 + delta as i64 * 5;
+                self.config.input.keyboard.repeat_rate =
+                    moved.clamp(MIN_REPEAT_RATE as i64, MAX_REPEAT_RATE as i64) as u32;
+            }
+            Field::PointerSpeed => {
+                let speed = self.config.input.pointer.sane_accel() + delta as f64 * 0.1;
+                self.config.input.pointer.accel_speed = (speed.clamp(-1.0, 1.0) * 20.0).round() / 20.0;
+            }
+            Field::NaturalScroll => {
+                self.config.input.pointer.natural_scroll = !self.config.input.pointer.natural_scroll
+            }
+            Field::TapToClick => {
+                self.config.input.pointer.tap_to_click = !self.config.input.pointer.tap_to_click
+            }
+            Field::LeftHanded => {
+                self.config.input.pointer.left_handed = !self.config.input.pointer.left_handed
+            }
+            Field::FocusFollowsMouse => {
+                let on = !self.config.input.pointer.focus_follows_mouse;
+                self.config.input.pointer.focus_follows_mouse = on;
+            }
             Field::BlankAfter => {
                 let now = closest_index(&BLANK_TIMES, self.config.session.blank_after);
                 let index = cycle(&BLANK_TIMES, now, delta);
@@ -544,6 +644,51 @@ const TRANSITIONS: [(WorkspaceTransition, &str); 6] = [
     (WorkspaceTransition::Cube, "Cube"),
     (WorkspaceTransition::Coverflow, "Coverflow"),
 ];
+
+const MIN_REPEAT_DELAY: u32 = 150;
+const MAX_REPEAT_DELAY: u32 = 1000;
+const MIN_REPEAT_RATE: u32 = 5;
+const MAX_REPEAT_RATE: u32 = 60;
+
+const LAYOUTS: [(&str, &str); 23] = [
+    ("", "System default"),
+    ("us", "English (US)"),
+    ("gb", "English (UK)"),
+    ("de", "German"),
+    ("at", "Austrian"),
+    ("ch", "Swiss"),
+    ("fr", "French"),
+    ("es", "Spanish"),
+    ("it", "Italian"),
+    ("pt", "Portuguese"),
+    ("br", "Portuguese (Brazil)"),
+    ("nl", "Dutch"),
+    ("se", "Swedish"),
+    ("no", "Norwegian"),
+    ("dk", "Danish"),
+    ("fi", "Finnish"),
+    ("pl", "Polish"),
+    ("cz", "Czech"),
+    ("hu", "Hungarian"),
+    ("tr", "Turkish"),
+    ("ru", "Russian"),
+    ("ua", "Ukrainian"),
+    ("jp", "Japanese"),
+];
+
+fn layout_options(current: &str) -> Vec<(String, String)> {
+    let mut options: Vec<(String, String)> =
+        LAYOUTS.iter().map(|(code, name)| ((*code).to_owned(), (*name).to_owned())).collect();
+    let current = current.trim();
+    if !current.is_empty() && !options.iter().any(|(code, _)| code == current) {
+        options.push((current.to_owned(), current.to_owned()));
+    }
+    options
+}
+
+fn layout_index(options: &[(String, String)], current: &str) -> usize {
+    options.iter().position(|(code, _)| code == current.trim()).unwrap_or(0)
+}
 
 const BLANK_TIMES: [(u32, &str); 7] = [
     (0, "Never"),
@@ -645,6 +790,46 @@ mod tests {
 
     fn mode(width: i32, height: i32, refresh: u32) -> spectre_ipc::Mode {
         spectre_ipc::Mode { width, height, refresh }
+    }
+
+    #[test]
+    fn a_layout_is_picked_from_the_list_and_forgets_its_old_variant() {
+        let mut s = settings();
+        s.config.input.keyboard.layout = String::from("us");
+        s.config.input.keyboard.variant = String::from("intl");
+        assert!(s.step(Field::KeyboardLayout, 2));
+        assert_eq!(s.config.input.keyboard.layout, "de");
+        assert!(s.config.input.keyboard.variant.is_empty());
+    }
+
+    #[test]
+    fn a_layout_written_by_hand_stays_in_the_list() {
+        let options = layout_options("de,us");
+        assert_eq!(options.last().map(|(code, _)| code.as_str()), Some("de,us"));
+        assert_eq!(layout_index(&options, "de,us"), options.len() - 1);
+        assert_eq!(layout_index(&layout_options(""), ""), 0, "empty means the system default");
+    }
+
+    #[test]
+    fn the_pointer_speed_runs_from_slow_to_fast() {
+        let mut s = settings();
+        assert!(s.set_slider(Field::PointerSpeed, 0.0));
+        assert_eq!(s.config.input.pointer.accel_speed, -1.0);
+        assert!(s.set_slider(Field::PointerSpeed, 1.0));
+        assert_eq!(s.config.input.pointer.accel_speed, 1.0);
+        assert!(s.set_slider(Field::PointerSpeed, 0.5));
+        assert_eq!(s.config.input.pointer.accel_speed, 0.0);
+    }
+
+    #[test]
+    fn key_repeat_stays_in_a_sensible_range() {
+        let mut s = settings();
+        s.config.input.keyboard.repeat_delay = MAX_REPEAT_DELAY;
+        s.step(Field::RepeatDelay, 5);
+        assert_eq!(s.config.input.keyboard.repeat_delay, MAX_REPEAT_DELAY);
+        s.config.input.keyboard.repeat_rate = MIN_REPEAT_RATE;
+        s.step(Field::RepeatRate, -5);
+        assert_eq!(s.config.input.keyboard.repeat_rate, MIN_REPEAT_RATE);
     }
 
     #[test]

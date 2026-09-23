@@ -283,6 +283,12 @@ impl Spectre {
         let panel_was_on = self.config.panel.enabled;
         let previous = std::mem::replace(&mut self.config, config);
         self.refresh_cursor(&previous);
+        if previous.input.keyboard != self.config.input.keyboard {
+            self.apply_keyboard();
+        }
+        if previous.input.pointer != self.config.input.pointer {
+            self.pointer_settings_changed = true;
+        }
         if display_changed {
             self.mark_display_dirty();
         }
