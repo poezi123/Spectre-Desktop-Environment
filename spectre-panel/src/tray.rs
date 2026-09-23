@@ -20,6 +20,7 @@ pub struct Item {
     pub title: String,
     pub icon: Option<Image>,
     pub letter: String,
+    pub passive: bool,
 }
 
 #[derive(Debug)]
@@ -95,6 +96,7 @@ fn tend_the_tray(
     updates: LoopSender<Vec<Item>>,
 ) {
     let mut shown: Vec<Item> = Vec::new();
+    let mut icons = crate::icons::Icons::new();
     loop {
         match orders.recv_timeout(LOOK_AGAIN) {
             Ok(Command::Activate { service, path, at }) => {
@@ -111,7 +113,7 @@ fn tend_the_tray(
         let mut gone = Vec::new();
         let mut items = Vec::new();
         for service in services {
-            match read_item(&connection, &service) {
+            match read_item(&connection, &service, &mut icons) {
                 Some(item) => items.push(item),
                 None => gone.push(service),
             }
@@ -121,6 +123,7 @@ fn tend_the_tray(
                 known.retain(|service| !gone.contains(service));
             }
         }
+        items.retain(|item| !item.passive);
         if items != shown {
             shown = items.clone();
             if updates.send(items).is_err() {
@@ -146,11 +149,18 @@ fn call(
     }
 }
 
-fn read_item(connection: &zbus::blocking::Connection, service: &str) -> Option<Item> {
+fn read_item(
+    connection: &zbus::blocking::Connection,
+    service: &str,
+    icons: &mut crate::icons::Icons,
+) -> Option<Item> {
     let (name, path) = split_service(service);
     let title: String;
     let id: String;
     let pixmaps: Vec<(i32, i32, Vec<u8>)>;
+    let icon_name: String;
+    let own_folder: String;
+    let status: String;
     {
         let proxy = zbus::blocking::Proxy::<'_>::new(
             connection,
@@ -162,19 +172,30 @@ fn read_item(connection: &zbus::blocking::Connection, service: &str) -> Option<I
         title = proxy.get_property("Title").unwrap_or_default();
         id = proxy.get_property("Id").unwrap_or_default();
         pixmaps = proxy.get_property("IconPixmap").unwrap_or_default();
+        icon_name = proxy.get_property("IconName").unwrap_or_default();
+        own_folder = proxy.get_property("IconThemePath").unwrap_or_default();
+        status = proxy.get_property("Status").unwrap_or_default();
     }
     if title.is_empty() && id.is_empty() {
         return None;
     }
-    let icon = best_pixmap(&pixmaps, ICON_SIZE)
+    let mut icon = best_pixmap(&pixmaps, ICON_SIZE)
         .and_then(|(width, height, bytes)| from_argb(width, height, bytes))
         .map(|image| scaled(&image, ICON_SIZE));
+    if icon.is_none() {
+        let folder = match own_folder.is_empty() {
+            true => None,
+            false => Some(std::path::Path::new(own_folder.as_str())),
+        };
+        icon = icons.image(&icon_name, folder, ICON_SIZE);
+    }
 
     let shown = match title.is_empty() {
         true => id.clone(),
         false => title,
     };
-    Some(Item { service: name, path, letter: short_name(&shown), title: shown, icon })
+    let passive = status.eq_ignore_ascii_case("passive");
+    Some(Item { service: name, path, letter: short_name(&shown), title: shown, icon, passive })
 }
 
 pub fn split_service(service: &str) -> (String, String) {

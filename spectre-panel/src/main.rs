@@ -1,5 +1,6 @@
 mod clock;
 mod draw;
+mod icons;
 mod layout;
 mod readout;
 mod tray;
