@@ -34,6 +34,7 @@ use crate::state::Spectre;
 
 struct Surface {
     output: Output,
+    global: smithay::reexports::wayland_server::backend::GlobalId,
     connector: connector::Handle,
     compositor: DrmCompositor<
         GbmAllocator<DrmDeviceFd>,
@@ -120,6 +121,9 @@ pub fn run(config: Config) -> anyhow::Result<()> {
             }
             tracing::info!(devices = devices.len(), "mouse and touchpad settings applied again");
         }
+        if std::mem::take(&mut state.screens_changed) {
+            look_at_screens_again(state, &shared);
+        }
         if state.take_display_dirty() {
             apply_display(state, &shared);
         }
@@ -140,9 +144,19 @@ fn open_primary_gpu(
         .ok_or_else(|| anyhow::anyhow!("no GPU found on seat `{seat_name}`"))?;
     tracing::info!(gpu = %path.display(), "opening the primary GPU");
 
-    let fd = session
-        .open(&path, OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK)
-        .map_err(|err| anyhow::anyhow!("cannot open {}: {err}", path.display()))?;
+    let flags = OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK;
+    let mut tries = 0;
+    let fd = loop {
+        match session.open(&path, flags) {
+            Ok(fd) => break fd,
+            Err(err) if tries < GPU_TRIES => {
+                tries += 1;
+                tracing::info!(%err, tries, "the GPU is still busy, waiting for the old session to let go");
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            Err(err) => anyhow::bail!("cannot open {}: {err}", path.display()),
+        }
+    };
     let fd = DrmDeviceFd::new(DeviceFd::from(fd));
 
     let (drm, drm_notifier) = DrmDevice::new(fd.clone(), true)?;
@@ -173,6 +187,14 @@ fn open_primary_gpu(
 }
 
 fn scan_connectors(state: &mut Spectre, shared: &Shared) -> anyhow::Result<()> {
+    let found = connect_new_screens(state, shared)?;
+    if found == 0 {
+        anyhow::bail!("no display is connected");
+    }
+    Ok(())
+}
+
+fn connect_new_screens(state: &mut Spectre, shared: &Shared) -> anyhow::Result<usize> {
     let mut udev = shared.borrow_mut();
     let resources = udev.drm.resource_handles()?;
 
@@ -183,105 +205,185 @@ fn scan_connectors(state: &mut Spectre, shared: &Shared) -> anyhow::Result<()> {
         .filter(|info| info.state() == connector::State::Connected)
         .collect();
 
-    if connectors.is_empty() {
-        anyhow::bail!("no display is connected");
-    }
-
-    let mut x = 0;
-    let mut used_crtcs: Vec<crtc::Handle> = Vec::new();
-
+    let mut added = 0;
     for connector in connectors {
-        let Some(mode) = pick_mode(connector.modes(), &state.config.display) else {
-            tracing::warn!(connector = ?connector.interface(), "connector reports no modes");
+        let driven = udev.surfaces.values().any(|surface| surface.connector == connector.handle());
+        if driven {
             continue;
-        };
-
-        let Some(crtc) = pick_crtc(&udev.drm, &resources, &connector, &used_crtcs) else {
+        }
+        let used: Vec<crtc::Handle> = udev.surfaces.keys().copied().collect();
+        let Some(crtc) = pick_crtc(&udev.drm, &resources, &connector, &used) else {
             tracing::warn!(connector = ?connector.interface(), "no free CRTC");
             continue;
         };
-        used_crtcs.push(crtc);
-
-        let name = format!("{}-{}", connector.interface().as_str(), connector.interface_id());
-        let (w, h) = mode.size();
-        let output_mode = OutputMode {
-            size: (w as i32, h as i32).into(),
-            refresh: (mode.vrefresh() * 1000) as i32,
-        };
-        let (phys_w, phys_h) = connector.size().unwrap_or((0, 0));
-        let output = Output::new(
-            name.clone(),
-            PhysicalProperties {
-                size: (phys_w as i32, phys_h as i32).into(),
-                subpixel: Subpixel::Unknown,
-                make: "Spectre".into(),
-                model: name.clone(),
-            },
-        );
-        let _global = output.create_global::<Spectre>(&state.display_handle);
-        output.change_current_state(
-            Some(output_mode),
-            None,
-            Some(smithay::output::Scale::Fractional(state.config.display.output_scale())),
-            Some((x, 0).into()),
-        );
-        output.set_preferred(output_mode);
-        for available in connector.modes() {
-            let (mw, mh) = available.size();
-            output.add_mode(OutputMode {
-                size: (mw as i32, mh as i32).into(),
-                refresh: (available.vrefresh() * 1000) as i32,
-            });
+        let x = right_edge(&udev);
+        match drive_connector(state, &mut udev, &connector, crtc, x) {
+            Ok(()) => added += 1,
+            Err(err) => tracing::warn!(?err, connector = ?connector.interface(), "could not drive this screen"),
         }
+    }
+    Ok(added)
+}
 
-        let surface = udev.drm.create_surface(crtc, mode, &[connector.handle()])?;
-        let allocator = GbmAllocator::new(
-            udev.gbm.clone(),
-            GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
-        );
-        let renderer_formats = udev.renderer.dmabuf_formats();
-        let gbm = udev.gbm.clone();
-        let render_node = DrmNode::from_file(udev.drm.device_fd()).ok();
-        let exporter = GbmFramebufferExporter::new(gbm.clone(), render_node);
-        let compositor = DrmCompositor::new(
-            &output,
-            surface,
-            None,
-            allocator,
-            exporter,
-            [
-                smithay::backend::allocator::Fourcc::Argb8888,
-                smithay::backend::allocator::Fourcc::Xrgb8888,
-            ],
-            renderer_formats,
-            udev.drm.cursor_size(),
-            Some(gbm),
-        )?;
+fn forget_gone_screens(state: &mut Spectre, shared: &Shared) -> usize {
+    let mut udev = shared.borrow_mut();
+    let mut gone = Vec::new();
+    for (crtc, surface) in udev.surfaces.iter() {
+        let still_there = udev
+            .drm
+            .get_connector(surface.connector, true)
+            .map(|info| info.state() == connector::State::Connected)
+            .unwrap_or(false);
+        if !still_there {
+            gone.push(*crtc);
+        }
+    }
+    if gone.len() == udev.surfaces.len() {
+        return 0;
+    }
+    for crtc in &gone {
+        let Some(surface) = udev.surfaces.remove(crtc) else {
+            continue;
+        };
+        tracing::info!(output = %surface.output.name(), "screen unplugged");
+        state.workspaces.unmap_output(&surface.output);
+        state.display_handle.remove_global::<Spectre>(surface.global.clone());
+    }
+    gone.len()
+}
 
-        tracing::info!(output = %name, mode = ?(w, h), refresh = mode.vrefresh(), "driving connector");
+fn look_at_screens_again(state: &mut Spectre, shared: &Shared) {
+    let removed = forget_gone_screens(state, shared);
+    let added = match connect_new_screens(state, shared) {
+        Ok(count) => count,
+        Err(err) => {
+            tracing::warn!(?err, "could not look for new screens");
+            0
+        }
+    };
+    if added > 0 || removed > 0 {
+        tracing::info!(added, removed, "the screens changed");
+        line_up_screens(state, shared);
+    }
+}
+
+fn line_up_screens(state: &mut Spectre, shared: &Shared) {
+    let mut ordered: Vec<(String, Output, i32)> = {
+        let udev = shared.borrow();
+        udev.surfaces
+            .values()
+            .map(|surface| {
+                let width = surface.output.current_mode().map(|mode| mode.size.w).unwrap_or(0);
+                (surface.output.name(), surface.output.clone(), width)
+            })
+            .collect()
+    };
+    ordered.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut x = 0;
+    for (_, output, width) in ordered {
+        output.change_current_state(None, None, None, Some((x, 0).into()));
         state.workspaces.map_output(&output, (x, 0).into());
-        state.refresh_wallpaper(w as i32, h as i32);
-        let refresh = if mode.vrefresh() == 0 { 60 } else { mode.vrefresh() };
-        udev.surfaces.insert(
-            crtc,
-            Surface {
-                output,
-                connector: connector.handle(),
-                compositor,
-                awaiting_flip: false,
-                last_frame: Instant::now() - Duration::from_secs(1),
-                frame_interval: Duration::from_secs_f64(1.0 / refresh as f64),
-                last_scene: 0,
-                last_cost: Duration::ZERO,
-                stats: FrameStats::new(),
-            },
-        );
-        x += w as i32;
+        smithay::desktop::layer_map_for_output(&output).arrange();
+        state.reflow_output(&output);
+        x += width;
+    }
+    state.mark_dirty();
+}
+
+fn right_edge(udev: &Udev) -> i32 {
+    let mut edge = 0;
+    for surface in udev.surfaces.values() {
+        let x = surface.output.current_location().x;
+        let width = surface.output.current_mode().map(|mode| mode.size.w).unwrap_or(0);
+        edge = edge.max(x + width);
+    }
+    edge
+}
+
+fn drive_connector(
+    state: &mut Spectre,
+    udev: &mut Udev,
+    connector: &connector::Info,
+    crtc: crtc::Handle,
+    x: i32,
+) -> anyhow::Result<()> {
+    let Some(mode) = pick_mode(connector.modes(), &state.config.display) else {
+        anyhow::bail!("the screen reports no modes");
+    };
+
+    let name = format!("{}-{}", connector.interface().as_str(), connector.interface_id());
+    let (w, h) = mode.size();
+    let output_mode = OutputMode {
+        size: (w as i32, h as i32).into(),
+        refresh: (mode.vrefresh() * 1000) as i32,
+    };
+    let (phys_w, phys_h) = connector.size().unwrap_or((0, 0));
+    let output = Output::new(
+        name.clone(),
+        PhysicalProperties {
+            size: (phys_w as i32, phys_h as i32).into(),
+            subpixel: Subpixel::Unknown,
+            make: "Spectre".into(),
+            model: name.clone(),
+        },
+    );
+    let global = output.create_global::<Spectre>(&state.display_handle);
+    output.change_current_state(
+        Some(output_mode),
+        None,
+        Some(smithay::output::Scale::Fractional(state.config.display.output_scale())),
+        Some((x, 0).into()),
+    );
+    output.set_preferred(output_mode);
+    for available in connector.modes() {
+        let (mw, mh) = available.size();
+        output.add_mode(OutputMode {
+            size: (mw as i32, mh as i32).into(),
+            refresh: (available.vrefresh() * 1000) as i32,
+        });
     }
 
-    if udev.surfaces.is_empty() {
-        anyhow::bail!("no connector could be driven");
-    }
+    let surface = udev.drm.create_surface(crtc, mode, &[connector.handle()])?;
+    let allocator =
+        GbmAllocator::new(udev.gbm.clone(), GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT);
+    let renderer_formats = udev.renderer.dmabuf_formats();
+    let gbm = udev.gbm.clone();
+    let render_node = DrmNode::from_file(udev.drm.device_fd()).ok();
+    let exporter = GbmFramebufferExporter::new(gbm.clone(), render_node);
+    let compositor = DrmCompositor::new(
+        &output,
+        surface,
+        None,
+        allocator,
+        exporter,
+        [
+            smithay::backend::allocator::Fourcc::Argb8888,
+            smithay::backend::allocator::Fourcc::Xrgb8888,
+        ],
+        renderer_formats,
+        udev.drm.cursor_size(),
+        Some(gbm),
+    )?;
+
+    tracing::info!(output = %name, mode = ?(w, h), refresh = mode.vrefresh(), x, "driving connector");
+    state.workspaces.map_output(&output, (x, 0).into());
+    state.refresh_wallpaper(w as i32, h as i32);
+    let refresh = if mode.vrefresh() == 0 { 60 } else { mode.vrefresh() };
+    udev.surfaces.insert(
+        crtc,
+        Surface {
+            output,
+            global,
+            connector: connector.handle(),
+            compositor,
+            awaiting_flip: false,
+            last_frame: Instant::now() - Duration::from_secs(1),
+            frame_interval: Duration::from_secs_f64(1.0 / refresh as f64),
+            last_scene: 0,
+            last_cost: Duration::ZERO,
+            stats: FrameStats::new(),
+        },
+    );
     Ok(())
 }
 
@@ -510,6 +612,7 @@ fn init_display_changes(state: &mut Spectre, seat_name: &str) -> anyhow::Result<
         .insert_source(watcher, move |event, _, state: &mut Spectre| {
             if let udev::UdevEvent::Changed { .. } = event {
                 tracing::info!("the screen told us something changed, looking at it again");
+                state.screens_changed = true;
                 state.mark_display_dirty();
             }
         })
@@ -570,6 +673,8 @@ fn scene_hash(elements: &[SpectreElement], skip: usize) -> u64 {
 }
 
 const STATS_INTERVAL: Duration = Duration::from_secs(5);
+
+const GPU_TRIES: u32 = 40;
 
 const SLOW_SYNC_MS: u64 = 50;
 
