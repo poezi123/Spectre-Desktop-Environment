@@ -96,10 +96,11 @@ fn build_output_elements(
     let theme = &state.config.theme;
     let geometry = state.workspaces.output_geometry(output);
     let width = geometry.map(|g| g.size.w).unwrap_or(0);
+    let screen = geometry.map(|g| Rectangle::from_size(g.size));
 
     if state.screen_is_dark {
         let mut elements = Vec::new();
-        if let Some(area) = geometry {
+        if let Some(area) = screen {
             let physical: Rectangle<i32, Physical> = area.to_physical_precise_round(scale);
             let black = cache.solid(Slot::Backdrop, physical, [0.0, 0.0, 0.0, 1.0], Kind::Unspecified);
             elements.push(SpectreElement::Plain(WorkspaceElement::Solid(black)));
@@ -128,7 +129,7 @@ fn build_output_elements(
     cache.set_cursor_elements(cursor.len());
     elements.extend(cursor.into_iter().map(SpectreElement::Plain));
 
-    if let Some(element) = flash_element(state, cache, geometry, scale) {
+    if let Some(element) = flash_element(state, cache, screen, scale) {
         elements.push(SpectreElement::Plain(element));
     }
 
@@ -174,7 +175,7 @@ fn build_output_elements(
 
     elements.extend(layer_elements(state, output, renderer, cache, scale, false));
 
-    if let Some(area) = geometry {
+    if let Some(area) = screen {
         if let Some(element) = wallpaper_element(state, cache, area, scale) {
             elements.push(SpectreElement::Plain(WorkspaceElement::Snapshot(element)));
             return elements;
@@ -227,6 +228,7 @@ fn overview_elements(
     let Some(area) = state.workspaces.output_geometry(output) else {
         return elements;
     };
+    let area = Rectangle::from_size(area.size);
     let Some(program) = shader.and_then(PatternShader::cube_program) else {
         return elements;
     };
@@ -275,6 +277,7 @@ fn cube_switch_elements(
 ) -> Option<Vec<SpectreElement>> {
     let program = shader.and_then(PatternShader::cube_program)?;
     let area = state.workspaces.output_geometry(output)?;
+    let area = Rectangle::from_size(area.size);
     let faces = state.workspaces.count();
     if faces < 2 {
         return None;
@@ -328,6 +331,7 @@ fn capture_workspaces(
     let Some(area) = state.workspaces.output_geometry(output) else {
         return (Vec::new(), Size::from((1, 1)));
     };
+    let area = Rectangle::from_size(area.size);
     let physical: Rectangle<i32, Physical> = area.to_physical_precise_round(Scale::from(scale));
     let small = Size::from((
         (physical.size.w as f64 * cube::SNAPSHOT_SCALE).round() as i32,
@@ -700,6 +704,7 @@ fn locked_elements(
 
     if cover.is_none() {
         if let Some(area) = state.workspaces.output_geometry(output) {
+            let area = Rectangle::from_size(area.size);
             let note = "The lock screen is not answering. Ctrl+Alt+F2 opens a text console.";
             let label = spectre_text::Label::new(note)
                 .size(14.0)
@@ -717,6 +722,7 @@ fn locked_elements(
     }
 
     if let Some(area) = state.workspaces.output_geometry(output) {
+        let area = Rectangle::from_size(area.size);
         let physical: Rectangle<i32, Physical> = area.to_physical_precise_round(scale);
         let black = cache.solid(Slot::Backdrop, physical, [0.0, 0.0, 0.0, 1.0], Kind::Unspecified);
         elements.push(SpectreElement::Plain(WorkspaceElement::Solid(black)));
@@ -738,10 +744,12 @@ fn region_elements(
         return elements;
     };
     let picked = pick.area().unwrap_or(Rectangle::from_size(Size::from((0, 0))));
+    let origin = screen.loc;
 
     let accent = state.config.theme.palette.accent.sample(0.5);
     let line = [accent.r * accent.a, accent.g * accent.a, accent.b * accent.a, accent.a];
     for (index, edge) in crate::region::edges(picked, 2).into_iter().enumerate() {
+        let edge = Rectangle::new(edge.loc - origin, edge.size);
         let physical: Rectangle<i32, Physical> = edge.to_physical_precise_round(scale);
         let slot = Slot::Edge(index as u8);
         elements.push(WorkspaceElement::Solid(cache.solid(slot, physical, line, Kind::Unspecified)));
@@ -749,6 +757,7 @@ fn region_elements(
 
     let shade = [0.0, 0.0, 0.0, 0.6];
     for (index, band) in crate::region::around(picked, screen).into_iter().enumerate() {
+        let band = Rectangle::new(band.loc - origin, band.size);
         let physical: Rectangle<i32, Physical> = band.to_physical_precise_round(scale);
         let slot = Slot::Dim(index as u8);
         elements.push(WorkspaceElement::Solid(cache.solid(slot, physical, shade, Kind::Unspecified)));
@@ -828,6 +837,7 @@ fn layer_elements(
 
         let mut frosted = None;
         if let Some(area) = state.workspaces.output_geometry(output) {
+            let area = Rectangle::from_size(area.size);
             frosted = blur_element(state, cache, area, geometry, scale);
         }
 

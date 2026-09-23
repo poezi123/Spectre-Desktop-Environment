@@ -5,7 +5,8 @@ use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::element::RenderElement;
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::backend::renderer::ExportMem;
-use smithay::utils::{Buffer, Physical, Point, Rectangle, Size};
+use smithay::output::Output;
+use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Size};
 use time::OffsetDateTime;
 
 use crate::render::cube;
@@ -14,7 +15,7 @@ use crate::render::cube;
 pub enum Wish {
     Screen,
     Window,
-    Region(Rectangle<i32, Physical>),
+    Region(Rectangle<i32, Logical>),
 }
 
 pub fn take<E>(
@@ -155,21 +156,35 @@ impl crate::state::Spectre {
     pub fn serve_screenshot<E>(
         &mut self,
         renderer: &mut GlesRenderer,
+        output: &Output,
         elements: &[E],
         size: Size<i32, Physical>,
         scale: f64,
     ) where
         E: RenderElement<GlesRenderer>,
     {
-        let Some(wish) = self.screenshot.take() else {
+        let Some(wish) = self.screenshot else {
             return;
         };
-        let whole = Rectangle::from_size(size);
-        let crop = match wish {
-            Wish::Screen => whole,
-            Wish::Region(area) => area,
-            Wish::Window => self.focused_frame(scale).unwrap_or(whole),
+        let Some(screen) = self.workspaces.output_geometry(output) else {
+            return;
         };
+        let pointer = self.pointer_position().to_i32_round();
+        let wanted = match wish {
+            Wish::Screen => screen,
+            Wish::Region(area) => area,
+            Wish::Window => self.focused_frame().unwrap_or(screen),
+        };
+        let here = match wish {
+            Wish::Screen => screen.contains(pointer),
+            _ => crate::layout::home_of(wanted, &[screen]).is_some(),
+        };
+        if !here {
+            return;
+        }
+        self.screenshot = None;
+        let local = Rectangle::new(wanted.loc - screen.loc, wanted.size);
+        let crop: Rectangle<i32, Physical> = local.to_physical_precise_round(scale);
         let Some(png) = take(renderer, size, elements, crop) else {
             return;
         };
@@ -182,14 +197,14 @@ impl crate::state::Spectre {
         self.mark_dirty();
     }
 
-    fn focused_frame(&self, scale: f64) -> Option<Rectangle<i32, Physical>> {
+    fn focused_frame(&self) -> Option<Rectangle<i32, Logical>> {
         let window = self.focus.as_ref()?;
         let space = self.workspaces.active();
         let geometry = space.element_geometry(window)?;
         let metrics = self.config.theme.metrics;
         let decorated = self.is_decorated(window);
         let frame = crate::render::decorations::Frame::new(geometry, &metrics, decorated);
-        Some(frame.outer.to_physical_precise_round(scale))
+        Some(frame.outer)
     }
 
     fn offer_image(&mut self, png: Vec<u8>) {

@@ -260,10 +260,6 @@ impl Spectre {
             return;
         }
         let at = self.pointer_position().to_i32_round();
-        let scale = self
-            .active_output()
-            .map(|output| output.current_scale().fractional_scale())
-            .unwrap_or(1.0);
         let Some(pick) = self.region.as_mut() else {
             return;
         };
@@ -273,10 +269,7 @@ impl Spectre {
                 let area = pick.area();
                 self.region = None;
                 match area {
-                    Some(area) => {
-                        let physical = area.to_physical_precise_round(scale);
-                        self.want_screenshot(crate::screenshot::Wish::Region(physical));
-                    }
+                    Some(area) => self.want_screenshot(crate::screenshot::Wish::Region(area)),
                     None => tracing::debug!("the picked area was too small for a picture"),
                 }
             }

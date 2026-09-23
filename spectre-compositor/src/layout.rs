@@ -953,8 +953,16 @@ impl Spectre {
         self.mark_dirty();
     }
 
-    fn bring_windows_back(&mut self, output: &Output) {
-        let area = self.working_area(output);
+    fn bring_windows_back(&mut self, fallback: &Output) {
+        let areas: Vec<Rectangle<i32, Logical>> = self
+            .workspaces
+            .outputs()
+            .cloned()
+            .collect::<Vec<Output>>()
+            .iter()
+            .map(|output| self.working_area(output))
+            .collect();
+        let fallback_area = self.working_area(fallback);
         let metrics = self.config.theme.metrics;
         for index in 0..self.workspaces.count() {
             let Some(space) = self.workspaces.get(index) else {
@@ -972,6 +980,7 @@ impl Spectre {
                     continue;
                 };
                 let frame = Frame::new(geometry, &metrics, self.is_decorated(&window));
+                let area = home_of(frame.outer, &areas).unwrap_or(fallback_area);
                 let wanted = back_on_screen(frame.outer, area);
                 if wanted == frame.outer.loc {
                     continue;
@@ -1110,6 +1119,25 @@ fn in_direction(
 
 pub const STAYS_VISIBLE: i32 = 80;
 
+pub fn home_of(
+    window: Rectangle<i32, Logical>,
+    screens: &[Rectangle<i32, Logical>],
+) -> Option<Rectangle<i32, Logical>> {
+    let mut best = None;
+    let mut best_overlap = 0i64;
+    for screen in screens {
+        let Some(shared) = window.intersection(*screen) else {
+            continue;
+        };
+        let overlap = shared.size.w as i64 * shared.size.h as i64;
+        if overlap > best_overlap {
+            best_overlap = overlap;
+            best = Some(*screen);
+        }
+    }
+    best
+}
+
 pub fn back_on_screen(
     window: Rectangle<i32, Logical>,
     area: Rectangle<i32, Logical>,
@@ -1143,6 +1171,16 @@ mod tests {
 
     fn area() -> Rectangle<i32, Logical> {
         Rectangle::new(Point::from((0, 0)), Size::from((1920, 1040)))
+    }
+
+    #[test]
+    fn a_window_belongs_to_the_screen_it_covers_most() {
+        let left = Rectangle::new(Point::from((0, 0)), Size::from((1280, 800)));
+        let right = Rectangle::new(Point::from((1280, 0)), Size::from((1280, 800)));
+        let mostly_right = Rectangle::new(Point::from((1200, 100)), Size::from((600, 400)));
+        assert_eq!(home_of(mostly_right, &[left, right]), Some(right));
+        let nowhere = Rectangle::new(Point::from((9000, 100)), Size::from((600, 400)));
+        assert_eq!(home_of(nowhere, &[left, right]), None);
     }
 
     #[test]

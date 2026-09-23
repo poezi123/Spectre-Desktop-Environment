@@ -215,7 +215,7 @@ fn draw(
         let scale = output.current_scale().fractional_scale();
         if let Some(mode) = output.current_mode() {
             let without_cursor = elements.get(cache.cursor_elements()..).unwrap_or(&elements);
-            state.serve_screenshot(renderer, without_cursor, mode.size, scale);
+            state.serve_screenshot(renderer, output, without_cursor, mode.size, scale);
         }
         elements
     };
