@@ -36,6 +36,9 @@ pub enum Field {
     PanelFloating,
     PanelOpacity,
 
+    BlankAfter,
+    LockAfter,
+
     TerminalFontSize,
     TerminalScrollback,
 
@@ -200,6 +203,13 @@ impl Settings {
                 ],
             },
             Section {
+                title: "Screen & Lock",
+                rows: vec![
+                    self.row(Field::BlankAfter, "Screen off after", "Time without keyboard or mouse"),
+                    self.row(Field::LockAfter, "Lock after", "Asks for your password to come back"),
+                ],
+            },
+            Section {
                 title: "Terminal",
                 rows: vec![
                     self.row(Field::TerminalFontSize, "Text size", "Font size in the Spectre terminal"),
@@ -284,6 +294,14 @@ impl Settings {
                     label: format!("{} px", size.round() as i32),
                 }
             }
+            Field::BlankAfter => choice(
+                BLANK_TIMES.iter().map(|(_, name)| (*name).to_owned()).collect(),
+                closest_index(&BLANK_TIMES, cfg.session.blank_after),
+            ),
+            Field::LockAfter => choice(
+                LOCK_TIMES.iter().map(|(_, name)| (*name).to_owned()).collect(),
+                closest_index(&LOCK_TIMES, cfg.session.lock_after),
+            ),
             Field::TerminalScrollback => choice(
                 SCROLLBACKS.iter().map(|(_, name)| (*name).to_owned()).collect(),
                 self.scrollback_index(),
@@ -442,6 +460,16 @@ impl Settings {
                 let size = self.config.terminal.font_size() + delta as f32;
                 self.config.terminal.font_size = size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
             }
+            Field::BlankAfter => {
+                let now = closest_index(&BLANK_TIMES, self.config.session.blank_after);
+                let index = cycle(&BLANK_TIMES, now, delta);
+                self.config.session.blank_after = BLANK_TIMES[index].0;
+            }
+            Field::LockAfter => {
+                let now = closest_index(&LOCK_TIMES, self.config.session.lock_after);
+                let index = cycle(&LOCK_TIMES, now, delta);
+                self.config.session.lock_after = LOCK_TIMES[index].0;
+            }
             Field::TerminalScrollback => {
                 let index = cycle(&SCROLLBACKS, self.scrollback_index(), delta);
                 self.config.terminal.scrollback = SCROLLBACKS[index].0;
@@ -517,6 +545,35 @@ const TRANSITIONS: [(WorkspaceTransition, &str); 6] = [
     (WorkspaceTransition::Coverflow, "Coverflow"),
 ];
 
+const BLANK_TIMES: [(u32, &str); 7] = [
+    (0, "Never"),
+    (60, "1 minute"),
+    (120, "2 minutes"),
+    (300, "5 minutes"),
+    (600, "10 minutes"),
+    (900, "15 minutes"),
+    (1800, "30 minutes"),
+];
+
+const LOCK_TIMES: [(u32, &str); 6] = [
+    (0, "Never"),
+    (300, "5 minutes"),
+    (600, "10 minutes"),
+    (900, "15 minutes"),
+    (1800, "30 minutes"),
+    (3600, "1 hour"),
+];
+
+fn closest_index(options: &[(u32, &str)], wanted: u32) -> usize {
+    let mut best = 0;
+    for (index, (value, _)) in options.iter().enumerate() {
+        if value.abs_diff(wanted) < options[best].0.abs_diff(wanted) {
+            best = index;
+        }
+    }
+    best
+}
+
 const SCROLLBACKS: [(u32, &str); 5] = [
     (1_000, "1000 lines"),
     (5_000, "5000 lines"),
@@ -588,6 +645,32 @@ mod tests {
 
     fn mode(width: i32, height: i32, refresh: u32) -> spectre_ipc::Mode {
         spectre_ipc::Mode { width, height, refresh }
+    }
+
+    #[test]
+    fn the_screen_off_time_steps_through_the_offered_choices() {
+        let mut s = settings();
+        s.config.session.blank_after = 300;
+        assert!(s.step(Field::BlankAfter, 1));
+        assert_eq!(s.config.session.blank_after, 600);
+        assert!(s.step(Field::BlankAfter, -2));
+        assert_eq!(s.config.session.blank_after, 120);
+    }
+
+    #[test]
+    fn locking_can_be_switched_off_and_on_again() {
+        let mut s = settings();
+        s.config.session.lock_after = 0;
+        assert!(s.step(Field::LockAfter, 1));
+        assert_eq!(s.config.session.lock_after, 300);
+        assert!(s.step(Field::LockAfter, -1));
+        assert_eq!(s.config.session.lock_after, 0);
+    }
+
+    #[test]
+    fn a_time_written_by_hand_shows_the_nearest_choice() {
+        assert_eq!(closest_index(&BLANK_TIMES, 290), 3);
+        assert_eq!(closest_index(&LOCK_TIMES, 7200), LOCK_TIMES.len() - 1);
     }
 
     #[test]
