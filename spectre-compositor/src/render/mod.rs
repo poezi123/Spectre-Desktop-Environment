@@ -35,7 +35,7 @@ use smithay::desktop::layer_map_for_output;
 use smithay::wayland::shell::wlr_layer::Layer as WlrLayer;
 use smithay::output::Output;
 use smithay::render_elements;
-use smithay::utils::{Logical, Physical, Point, Rectangle, Scale, Size, Transform};
+use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform};
 use spectre_theme::Color;
 
 use crate::state::Spectre;
@@ -46,6 +46,7 @@ render_elements! {
     pub WorkspaceElement<=GlesRenderer>;
     Surface = SurfaceElement,
     Rounded = RoundedElement<SurfaceElement>,
+    Frosted = RoundedElement<TextureRenderElement<GlesTexture>>,
     Text = MemoryRenderBufferRenderElement<GlesRenderer>,
     Solid = SolidColorRenderElement,
     Pattern = Banded<PixelShaderElement>,
@@ -643,6 +644,18 @@ fn blur_element(
     behind: Rectangle<i32, Logical>,
     scale: f64,
 ) -> Option<WorkspaceElement> {
+    let (element, _) = blurred_behind(state, cache, area, behind, scale, 1.0)?;
+    Some(WorkspaceElement::Snapshot(element))
+}
+
+fn blurred_behind(
+    state: &Spectre,
+    cache: &RenderCache,
+    area: Rectangle<i32, Logical>,
+    behind: Rectangle<i32, Logical>,
+    scale: f64,
+    alpha: f32,
+) -> Option<(TextureRenderElement<GlesTexture>, Rectangle<f64, Logical>)> {
     if !state.config.effects.blur {
         return None;
     }
@@ -667,12 +680,40 @@ fn blur_element(
     let element = TextureRenderElement::from_texture_buffer(
         location.to_f64(),
         buffer,
-        None,
+        Some(alpha),
         Some(src),
         Some(behind.size),
         Kind::Unspecified,
     );
-    Some(WorkspaceElement::Snapshot(element))
+    Some((element, src))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn frosted_glass(
+    state: &Spectre,
+    cache: &RenderCache,
+    shader: Option<&PatternShader>,
+    area: Rectangle<i32, Logical>,
+    behind: Rectangle<i32, Logical>,
+    corners: Corners,
+    scale: f64,
+    alpha: f32,
+) -> Option<WorkspaceElement> {
+    let (element, src) = blurred_behind(state, cache, area, behind, scale, alpha)?;
+    let physical: Rectangle<i32, Physical> = behind.to_physical_precise_round(scale);
+    let program = shader.and_then(PatternShader::rounded_program);
+    match RoundedElement::new(element, program, physical, corners, scale) {
+        Ok(rounded) => {
+            let (width, height) = cache.blur_size();
+            let texture = Size::<f64, Buffer>::from((width as f64, height as f64));
+            let part = Rectangle::new(
+                Point::<f64, Buffer>::from((src.loc.x, src.loc.y)),
+                Size::<f64, Buffer>::from((src.size.w, src.size.h)),
+            );
+            Some(WorkspaceElement::Frosted(rounded.showing_part(part, texture)))
+        }
+        Err(plain) => Some(WorkspaceElement::Snapshot(plain)),
+    }
 }
 
 fn locked_elements(
@@ -1177,6 +1218,12 @@ fn window_elements(
             Ok(rounded) => elements.push(WorkspaceElement::Rounded(rounded)),
             Err(plain) => elements.push(WorkspaceElement::Surface(plain)),
         }
+    }
+
+    let area = Rectangle::from_size(region.size);
+    let glass = frosted_glass(state, cache, shader, area, local, corners, scale, alpha);
+    if let Some(element) = glass {
+        elements.push(element);
     }
 
     if !decorated {

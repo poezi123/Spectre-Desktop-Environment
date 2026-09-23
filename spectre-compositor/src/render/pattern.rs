@@ -71,6 +71,7 @@ const ROUNDED_UNIFORMS: &[(&str, UniformType)] = &[
     ("spectre_window_min", UniformType::_2f),
     ("spectre_window_max", UniformType::_2f),
     ("spectre_radii", UniformType::_4f),
+    ("spectre_part", UniformType::_4f),
 ];
 
 const UNIFORMS: &[(&str, UniformType)] = &[

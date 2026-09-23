@@ -44,6 +44,7 @@ pub struct RoundedElement<E> {
     window: Rectangle<i32, Physical>,
     corners: Corners,
     output_scale: f64,
+    part: [f32; 4],
 }
 
 impl<E: Element> RoundedElement<E> {
@@ -61,9 +62,22 @@ impl<E: Element> RoundedElement<E> {
                 window,
                 corners,
                 output_scale,
+                part: [0.0, 0.0, 1.0, 1.0],
             }),
             _ => Err(element),
         }
+    }
+
+    pub fn showing_part(mut self, part: Rectangle<f64, Buffer>, texture: Size<f64, Buffer>) -> Self {
+        if texture.w <= 0.0 || texture.h <= 0.0 {
+            return self;
+        }
+        let left = part.loc.x / texture.w;
+        let top = part.loc.y / texture.h;
+        let width = part.size.w / texture.w;
+        let height = part.size.h / texture.h;
+        self.part = [left as f32, top as f32, width as f32, height as f32];
+        self
     }
 }
 
@@ -213,6 +227,7 @@ where
             Uniform::new("spectre_window_min", (min_x, min_y)),
             Uniform::new("spectre_window_max", (max_x, max_y)),
             Uniform::new("spectre_radii", radii),
+            Uniform::new("spectre_part", self.part),
         ];
 
         frame.override_default_tex_program(self.program.clone(), uniforms);

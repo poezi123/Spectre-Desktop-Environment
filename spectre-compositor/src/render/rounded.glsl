@@ -23,6 +23,7 @@ uniform vec2 spectre_size;
 uniform vec2 spectre_window_min;
 uniform vec2 spectre_window_max;
 uniform vec4 spectre_radii;
+uniform vec4 spectre_part;
 
 float sd_round_box(vec2 p, vec2 half_size, float radius) {
     float r = min(radius, min(half_size.x, half_size.y));
@@ -37,7 +38,7 @@ void main() {
     color = vec4(color.rgb, 1.0);
 #endif
 
-    vec2 px = v_coords * spectre_size;
+    vec2 px = (v_coords - spectre_part.xy) / spectre_part.zw * spectre_size;
     vec2 centre = (spectre_window_min + spectre_window_max) * 0.5;
     vec2 half_size = (spectre_window_max - spectre_window_min) * 0.5;
     vec2 p = px - centre;
