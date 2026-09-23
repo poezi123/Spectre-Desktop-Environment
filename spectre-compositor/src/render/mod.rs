@@ -631,7 +631,7 @@ fn wallpaper_element(
         buffer,
         None,
         None,
-        None,
+        Some(area.size),
         Kind::Unspecified,
     ))
 }
