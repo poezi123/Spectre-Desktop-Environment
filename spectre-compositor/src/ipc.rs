@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use smithay::desktop::Window;
 use smithay::reexports::calloop::generic::Generic;
 use smithay::reexports::calloop::{Interest, LoopHandle, Mode, PostAction, RegistrationToken};
+use smithay::utils::{Logical, Rectangle};
 use spectre_ipc::{encode_line, protocol, Desktop, Event, Request};
 
 use crate::state::Spectre;
@@ -371,20 +372,27 @@ impl Spectre {
             let Some(space) = self.workspaces.get(index) else {
                 continue;
             };
-            let elements: Vec<smithay::desktop::Window> = space.elements().cloned().collect();
-            for window in elements {
+            let mut elements = Vec::new();
+            for window in space.elements() {
+                let place = space.element_geometry(window).unwrap_or_default();
+                elements.push((window.clone(), place));
+            }
+            for (window, place) in elements {
                 if let Some(x11) = window.x11_surface() {
                     if x11.is_override_redirect() {
                         continue;
                     }
                 }
-                windows.push(self.window_info(&window, index as u8 + 1, false));
+                let mut info = self.window_info(&window, index as u8 + 1, false);
+                info.output = self.screen_name_for(place);
+                windows.push(info);
             }
         }
-        let minimized: Vec<smithay::desktop::Window> =
-            self.minimized.iter().map(|(w, _)| w.clone()).collect();
-        for window in minimized {
-            windows.push(self.window_info(&window, active as u8 + 1, true));
+        let minimized = self.minimized.clone();
+        for (window, location) in minimized {
+            let mut info = self.window_info(&window, active as u8 + 1, true);
+            info.output = self.screen_name_for(Rectangle::new(location, window.geometry().size));
+            windows.push(info);
         }
 
         let workspaces = (0..self.workspaces.count())
@@ -445,7 +453,30 @@ impl Spectre {
             focused: self.focus.as_ref() == Some(window),
             minimized,
             fullscreen: self.is_fullscreen(window),
+            output: String::new(),
         }
+    }
+
+    fn screen_name_for(&self, place: Rectangle<i32, Logical>) -> String {
+        let mut best = String::new();
+        let mut best_overlap = 0i64;
+        for output in self.outputs() {
+            let Some(screen) = self.workspaces.output_geometry(&output) else {
+                continue;
+            };
+            if best.is_empty() {
+                best = output.name();
+            }
+            let Some(shared) = place.intersection(screen) else {
+                continue;
+            };
+            let overlap = shared.size.w as i64 * shared.size.h as i64;
+            if overlap > best_overlap {
+                best_overlap = overlap;
+                best = output.name();
+            }
+        }
+        best
     }
 
     fn window_id(&mut self, window: &Window) -> protocol::WindowId {

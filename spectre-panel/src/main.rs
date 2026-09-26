@@ -2,6 +2,7 @@ mod clock;
 mod draw;
 mod icons;
 mod layout;
+mod menu;
 mod readout;
 mod tray;
 
@@ -26,7 +27,11 @@ use smithay_client_toolkit::shell::wlr_layer::{
     Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
     LayerSurfaceConfigure,
 };
+use smithay_client_toolkit::shell::xdg::popup::{Popup, PopupConfigure, PopupHandler};
+use smithay_client_toolkit::shell::xdg::window::{Window, WindowConfigure, WindowHandler};
+use smithay_client_toolkit::shell::xdg::{XdgPositioner, XdgShell};
 use smithay_client_toolkit::shell::WaylandSurface;
+use smithay_client_toolkit::reexports::protocols::xdg::shell::client::xdg_positioner;
 use smithay_client_toolkit::shm::slot::SlotPool;
 use smithay_client_toolkit::shm::{Shm, ShmHandler};
 use smithay_client_toolkit::{delegate_registry, registry_handlers};
@@ -37,7 +42,7 @@ use wayland_client::globals::registry_queue_init;
 use wayland_client::protocol::{wl_output, wl_pointer, wl_seat, wl_shm, wl_surface};
 use wayland_client::{Connection, QueueHandle};
 
-use spectre_draw::Canvas;
+use spectre_draw::{Canvas, Rect};
 use crate::clock::Clock;
 use crate::layout::{Item, Placed};
 use crate::readout::{system_monitor, Readout};
@@ -69,12 +74,9 @@ fn main() -> anyhow::Result<()> {
         .context("this compositor does not support wlr-layer-shell")?;
     let shm = Shm::bind(&globals, &qh).context("wl_shm is missing")?;
 
-    let height = config.theme.metrics.panel_height.max(8) as i32;
-    let surface = compositor.create_surface(&qh);
-    let layer = layer_shell.create_layer_surface(&qh, surface, Layer::Top, Some("spectre-panel"), None);
-    configure_layer(&layer, &config, height);
-    layer.commit();
+    let xdg_shell = XdgShell::bind(&globals, &qh).context("xdg-shell is missing")?;
 
+    let height = config.theme.metrics.panel_height.max(8) as i32;
     let pool = SlotPool::new((1920 * height * 4) as usize, &shm)
         .context("could not allocate the panel's shared memory")?;
 
@@ -85,26 +87,24 @@ fn main() -> anyhow::Result<()> {
         registry_state: RegistryState::new(&globals),
         seat_state: SeatState::new(&globals, &qh),
         output_state: OutputState::new(&globals, &qh),
+        compositor,
+        layer_shell,
+        xdg_shell,
+        queue: qh.clone(),
         shm,
         pool,
-        layer,
+        bars: Vec::new(),
         pointer: None,
-        width: 0,
-        height,
-        scale: 1,
-        configured: false,
+        seat: None,
         exit: false,
-        dirty: true,
-        canvas: Canvas::new(0, 0),
-        mask: spectre_draw::PatternMask::new(),
         text: TextRenderer::new(),
         config,
         desktop: Desktop::default(),
         status: layout::Status::default(),
         tray_items: Vec::new(),
         tray: None,
-        items: Vec::new(),
-        pointer_position: None,
+        menu_wish: None,
+        menu: None,
         dumped: false,
         clock: Clock::now(),
         readout: Readout::new(),
@@ -123,11 +123,19 @@ fn main() -> anyhow::Result<()> {
     event_loop
         .handle()
         .insert_source(tray_receiver, |event, _, panel: &mut Panel| {
-            if let smithay_client_toolkit::reexports::calloop::channel::Event::Msg(items) = event {
-                panel.status.tray = items.len();
-                panel.tray_items = items;
-                panel.dirty = true;
-                panel.redraw_if_needed();
+            let smithay_client_toolkit::reexports::calloop::channel::Event::Msg(update) = event else {
+                return;
+            };
+            match update {
+                tray::Update::Items(items) => {
+                    panel.status.tray = items.len();
+                    panel.tray_items = items;
+                    panel.mark_all();
+                    panel.redraw_if_needed();
+                }
+                tray::Update::Menu { service, menu, entries } => {
+                    panel.menu_arrived(service, menu, entries);
+                }
             }
         })
         .map_err(|err| anyhow::anyhow!("could not listen to the system tray: {err}"))?;
@@ -155,9 +163,10 @@ fn main() -> anyhow::Result<()> {
                 return TimeoutAction::ToDuration(IDLE_INTERVAL);
             }
             let pattern = panel.config.theme.panel_pattern;
-            match panel.config.effects.pattern_interval(&pattern, panel.scale as f32) {
+            let scale = panel.bars.first().map(|bar| bar.scale).unwrap_or(1);
+            match panel.config.effects.pattern_interval(&pattern, scale as f32) {
                 Some(interval) => {
-                    panel.dirty = true;
+                    panel.mark_all();
                     panel.redraw_if_needed();
                     TimeoutAction::ToDuration(interval)
                 }
@@ -233,24 +242,62 @@ fn connect_ipc(event_loop: &EventLoop<'static, Panel>) -> Option<Client> {
     Some(client)
 }
 
-struct Panel {
-    registry_state: RegistryState,
-    seat_state: SeatState,
-    output_state: OutputState,
-    shm: Shm,
-    pool: SlotPool,
+struct Bar {
+    output: wl_output::WlOutput,
+    name: String,
     layer: LayerSurface,
-    pointer: Option<wl_pointer::WlPointer>,
-
     width: i32,
     height: i32,
     scale: i32,
     configured: bool,
-    exit: bool,
     dirty: bool,
-
     canvas: Canvas,
     mask: spectre_draw::PatternMask,
+    items: Vec<Placed>,
+    pointer_position: Option<(i32, i32)>,
+}
+
+struct MenuWish {
+    service: String,
+    menu: String,
+    output: wl_output::WlOutput,
+    anchor: Rect,
+    serial: u32,
+}
+
+struct MenuLevel {
+    popup: Popup,
+    rows: Vec<menu::Entry>,
+    width: i32,
+    height: i32,
+    scale: i32,
+    hovered: Option<usize>,
+    opened_row: Option<usize>,
+    configured: bool,
+    canvas: Canvas,
+}
+
+struct OpenMenu {
+    service: String,
+    menu: String,
+    levels: Vec<MenuLevel>,
+}
+
+struct Panel {
+    registry_state: RegistryState,
+    seat_state: SeatState,
+    output_state: OutputState,
+    compositor: CompositorState,
+    layer_shell: LayerShell,
+    xdg_shell: XdgShell,
+    queue: QueueHandle<Panel>,
+    shm: Shm,
+    pool: SlotPool,
+    bars: Vec<Bar>,
+    pointer: Option<wl_pointer::WlPointer>,
+    seat: Option<wl_seat::WlSeat>,
+    exit: bool,
+
     text: TextRenderer,
     config: Config,
 
@@ -258,8 +305,8 @@ struct Panel {
     status: layout::Status,
     tray_items: Vec<tray::Item>,
     tray: Option<std::sync::mpsc::Sender<tray::Command>>,
-    items: Vec<Placed>,
-    pointer_position: Option<(i32, i32)>,
+    menu_wish: Option<MenuWish>,
+    menu: Option<OpenMenu>,
     dumped: bool,
     clock: Clock,
     readout: Readout,
@@ -271,11 +318,58 @@ struct Panel {
 impl Panel {
     fn loop_stop(&self) {}
 
+    fn mark_all(&mut self) {
+        for bar in &mut self.bars {
+            bar.dirty = true;
+        }
+    }
+
+    fn bar_for_surface(&self, surface: &wl_surface::WlSurface) -> Option<usize> {
+        self.bars.iter().position(|bar| bar.layer.wl_surface() == surface)
+    }
+
+    fn add_bar(&mut self, qh: &QueueHandle<Self>, output: wl_output::WlOutput) {
+        let name = self.output_name(&output);
+        tracing::info!(%name, "putting a panel on this screen");
+        let height = self.config.theme.metrics.panel_height.max(8) as i32;
+        let surface = self.compositor.create_surface(qh);
+        let layer = self.layer_shell.create_layer_surface(
+            qh,
+            surface,
+            Layer::Top,
+            Some("spectre-panel"),
+            Some(&output),
+        );
+        configure_layer(&layer, &self.config, height);
+        layer.commit();
+        self.bars.push(Bar {
+            output,
+            name,
+            layer,
+            width: 0,
+            height,
+            scale: 1,
+            configured: false,
+            dirty: true,
+            canvas: Canvas::new(0, 0),
+            mask: spectre_draw::PatternMask::new(),
+            items: Vec::new(),
+            pointer_position: None,
+        });
+    }
+
+    fn output_name(&self, output: &wl_output::WlOutput) -> String {
+        self.output_state
+            .info(output)
+            .and_then(|info| info.name)
+            .unwrap_or_default()
+    }
+
     fn tick(&mut self) {
         let clock = Clock::now();
         if clock != self.clock {
             self.clock = clock;
-            self.dirty = true;
+            self.mark_all();
         }
         self.spawned.retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_))));
         self.redraw_if_needed();
@@ -293,7 +387,7 @@ impl Panel {
             changed = true;
         }
         if changed {
-            self.dirty = true;
+            self.mark_all();
             self.redraw_if_needed();
         }
     }
@@ -348,7 +442,7 @@ impl Panel {
                 Ok(Event::State(desktop)) => {
                     if desktop != self.desktop {
                         self.desktop = desktop;
-                        self.dirty = true;
+                        self.mark_all();
                     }
                 }
                 Ok(Event::ConfigChanged) => {
@@ -361,14 +455,13 @@ impl Panel {
                                 != config.theme.metrics.panel_height;
                         self.config = config;
                         if moved {
-                            configure_layer(
-                                &self.layer,
-                                &self.config,
-                                self.config.theme.metrics.panel_height as i32,
-                            );
-                            self.layer.commit();
+                            let height = self.config.theme.metrics.panel_height as i32;
+                            for bar in &self.bars {
+                                configure_layer(&bar.layer, &self.config, height);
+                                bar.layer.commit();
+                            }
                         }
-                        self.dirty = true;
+                        self.mark_all();
                     }
                 }
                 Ok(Event::Error { message }) => tracing::warn!(%message, "compositor reported"),
@@ -386,10 +479,11 @@ impl Panel {
         }
     }
 
-    fn click(&mut self, x: i32, y: i32) {
-        let Some(placed) = layout::item_at(&self.items, x, y) else {
+    fn click(&mut self, bar: usize, x: i32, y: i32, serial: u32) {
+        let Some(placed) = layout::item_at(&self.bars[bar].items, x, y) else {
             return;
         };
+        let rect = placed.rect;
         match placed.item.clone() {
             Item::Workspace { index, .. } => self.send(Request::SwitchWorkspace { index }),
             Item::Task { id, focused, minimized, .. } => {
@@ -402,15 +496,18 @@ impl Panel {
             Item::Session => self.send(Request::Quit),
             Item::Launcher => self.send(Request::ToggleLauncher),
             Item::Resources => self.open_system_monitor(),
-            Item::Sound { .. } => self.touch_the_sound(placed.rect, x),
+            Item::Sound { .. } => self.touch_the_sound(rect, x),
             Item::Battery { .. } => {}
-            Item::Tray { index } => self.poke_the_tray(index, false),
+            Item::Tray { index } => {
+                let is_menu = self.tray_items.get(index).is_some_and(|item| item.is_menu);
+                self.poke_the_tray(bar, index, rect, is_menu, serial);
+            }
             Item::Clock => {}
         }
     }
 
-    fn scroll_over(&mut self, x: i32, y: i32, steps: i32) {
-        let Some(placed) = layout::item_at(&self.items, x, y) else {
+    fn scroll_over(&mut self, bar: usize, x: i32, y: i32, steps: i32) {
+        let Some(placed) = layout::item_at(&self.bars[bar].items, x, y) else {
             return;
         };
         if !matches!(placed.item, Item::Sound { .. }) {
@@ -420,7 +517,7 @@ impl Panel {
         self.sample();
     }
 
-    fn poke_the_tray(&mut self, index: usize, menu: bool) {
+    fn poke_the_tray(&mut self, bar: usize, index: usize, rect: Rect, menu: bool, serial: u32) {
         let Some(item) = self.tray_items.get(index) else {
             return;
         };
@@ -429,10 +526,23 @@ impl Panel {
         };
         let service = item.service.clone();
         let path = item.path.clone();
-        let at = self.pointer_position.unwrap_or((0, 0));
-        let order = match menu {
-            true => tray::Command::Context { service, path, at },
-            false => tray::Command::Activate { service, path, at },
+        let at = self.bars[bar].pointer_position.unwrap_or((0, 0));
+
+        let order = match (menu, item.menu.clone()) {
+            (false, _) => tray::Command::Activate { service, path, at },
+            (true, None) => tray::Command::Context { service, path, at },
+            (true, Some(menu)) => {
+                let scale = self.bars[bar].scale.max(1);
+                let anchor = Rect::new(rect.x / scale, rect.y / scale, rect.w / scale, rect.h / scale);
+                self.menu_wish = Some(MenuWish {
+                    service: service.clone(),
+                    menu: menu.clone(),
+                    output: self.bars[bar].output.clone(),
+                    anchor,
+                    serial,
+                });
+                tray::Command::OpenMenu { service, menu }
+            }
         };
         if orders.send(order).is_err() {
             tracing::warn!("the tray gave up");
@@ -440,16 +550,17 @@ impl Panel {
         }
     }
 
-    fn right_click(&mut self, x: i32, y: i32) {
-        let Some(placed) = layout::item_at(&self.items, x, y) else {
+    fn right_click(&mut self, bar: usize, x: i32, y: i32, serial: u32) {
+        let Some(placed) = layout::item_at(&self.bars[bar].items, x, y) else {
             return;
         };
+        let rect = placed.rect;
         if let Item::Tray { index } = placed.item {
-            self.poke_the_tray(index, true);
+            self.poke_the_tray(bar, index, rect, true, serial);
         }
     }
 
-    fn touch_the_sound(&mut self, chip: spectre_draw::Rect, x: i32) {
+    fn touch_the_sound(&mut self, chip: Rect, x: i32) {
         match layout::on_the_sound_bar(chip, x) {
             true => {
                 spectre_status::Sound::set(layout::sound_percent(chip, x));
@@ -461,22 +572,277 @@ impl Panel {
         self.sample();
     }
 
+    fn menu_arrived(&mut self, service: String, menu: String, entries: Vec<menu::Entry>) {
+        let Some(wish) = self.menu_wish.take() else {
+            return;
+        };
+        if wish.service != service || wish.menu != menu {
+            return;
+        }
+        self.close_menu();
+        let rows = menu::shown(&entries);
+        if rows.is_empty() {
+            tracing::info!(%service, "the tray icon has an empty menu");
+            return;
+        }
+        let Some(bar) = self.bars.iter().position(|bar| bar.output == wish.output) else {
+            return;
+        };
+        let Some(seat) = self.seat.clone() else {
+            return;
+        };
+
+        let positioner = match XdgPositioner::new(&self.xdg_shell) {
+            Ok(positioner) => positioner,
+            Err(err) => {
+                tracing::warn!(?err, "could not place the tray menu");
+                return;
+            }
+        };
+        let width = menu::width_of(&rows, &mut self.text);
+        let height = menu::height_of(&rows, 1);
+        let (anchor, gravity) = match self.config.panel.position {
+            PanelPosition::Bottom => (xdg_positioner::Anchor::Top, xdg_positioner::Gravity::Top),
+            PanelPosition::Top => (xdg_positioner::Anchor::Bottom, xdg_positioner::Gravity::Bottom),
+            PanelPosition::Left => (xdg_positioner::Anchor::Right, xdg_positioner::Gravity::Right),
+            PanelPosition::Right => (xdg_positioner::Anchor::Left, xdg_positioner::Gravity::Left),
+        };
+        let spot = wish.anchor;
+        positioner.set_size(width, height);
+        positioner.set_anchor_rect(spot.x, spot.y, spot.w.max(1), spot.h.max(1));
+        positioner.set_anchor(anchor);
+        positioner.set_gravity(gravity);
+        positioner.set_constraint_adjustment(
+            xdg_positioner::ConstraintAdjustment::SlideX
+                | xdg_positioner::ConstraintAdjustment::SlideY
+                | xdg_positioner::ConstraintAdjustment::FlipX
+                | xdg_positioner::ConstraintAdjustment::FlipY,
+        );
+
+        let qh = self.queue.clone();
+        let surface = self.compositor.create_surface(&qh);
+        let popup = match Popup::from_surface(None, &positioner, &qh, surface, &self.xdg_shell) {
+            Ok(popup) => popup,
+            Err(err) => {
+                tracing::warn!(?err, "could not open the tray menu");
+                return;
+            }
+        };
+        self.bars[bar].layer.get_popup(popup.xdg_popup());
+        popup.xdg_popup().grab(&seat, wish.serial);
+        popup.wl_surface().commit();
+
+        let scale = self.bars[bar].scale;
+        self.menu = Some(OpenMenu {
+            service,
+            menu,
+            levels: vec![MenuLevel {
+                popup,
+                rows,
+                width,
+                height,
+                scale,
+                hovered: None,
+                opened_row: None,
+                configured: false,
+                canvas: Canvas::new(0, 0),
+            }],
+        });
+    }
+
+    fn open_submenu(&mut self, level: usize, row: usize) {
+        let Some(open) = self.menu.as_mut() else {
+            return;
+        };
+        while open.levels.len() > level + 1 {
+            open.levels.pop();
+        }
+        let parent = &open.levels[level];
+        let rows = menu::shown(&parent.rows[row].children);
+        if rows.is_empty() {
+            return;
+        }
+        let positioner = match XdgPositioner::new(&self.xdg_shell) {
+            Ok(positioner) => positioner,
+            Err(_) => return,
+        };
+        let width = menu::width_of(&rows, &mut self.text);
+        let height = menu::height_of(&rows, 1);
+        let spots = menu::row_rects(&parent.rows, parent.width, 1);
+        let spot = spots[row];
+        positioner.set_size(width, height);
+        positioner.set_anchor_rect(0, spot.y, parent.width.max(1), spot.h.max(1));
+        positioner.set_anchor(xdg_positioner::Anchor::TopRight);
+        positioner.set_gravity(xdg_positioner::Gravity::BottomRight);
+        positioner.set_offset(0, -menu::PADDING);
+        positioner.set_constraint_adjustment(
+            xdg_positioner::ConstraintAdjustment::FlipX | xdg_positioner::ConstraintAdjustment::SlideY,
+        );
+
+        let qh = self.queue.clone();
+        let surface = self.compositor.create_surface(&qh);
+        let parent_surface = parent.popup.xdg_surface().clone();
+        let scale = parent.scale;
+        let made = Popup::from_surface(Some(&parent_surface), &positioner, &qh, surface, &self.xdg_shell);
+        let popup = match made {
+            Ok(popup) => popup,
+            Err(err) => {
+                tracing::warn!(?err, "could not open a submenu");
+                return;
+            }
+        };
+        popup.wl_surface().commit();
+        open.levels[level].opened_row = Some(row);
+        open.levels.push(MenuLevel {
+            popup,
+            rows,
+            width,
+            height,
+            scale,
+            hovered: None,
+            opened_row: None,
+            configured: false,
+            canvas: Canvas::new(0, 0),
+        });
+    }
+
+    fn close_menu(&mut self) {
+        let Some(mut open) = self.menu.take() else {
+            return;
+        };
+        while let Some(level) = open.levels.pop() {
+            drop(level);
+        }
+    }
+
+    fn menu_level_for(&self, surface: &wl_surface::WlSurface) -> Option<usize> {
+        let open = self.menu.as_ref()?;
+        open.levels.iter().position(|level| level.popup.wl_surface() == surface)
+    }
+
+    fn menu_pointer(&mut self, level: usize, event: &PointerEvent) {
+        let (x, y) = (event.position.0 as i32, event.position.1 as i32);
+        let Some(open) = self.menu.as_mut() else {
+            return;
+        };
+        let current = &mut open.levels[level];
+        let row = menu::row_at(&current.rows, current.width, 1, x, y);
+        match event.kind {
+            PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                if current.hovered != row {
+                    current.hovered = row;
+                    self.draw_menu(level);
+                }
+                let Some(row) = row else {
+                    return;
+                };
+                let Some(open) = self.menu.as_ref() else {
+                    return;
+                };
+                let current = &open.levels[level];
+                let opens_more = current.rows[row].opens_more();
+                let already = current.opened_row == Some(row) && open.levels.len() > level + 1;
+                if opens_more && !already {
+                    self.open_submenu(level, row);
+                } else if !opens_more && open.levels.len() > level + 1 {
+                    if let Some(open) = self.menu.as_mut() {
+                        while open.levels.len() > level + 1 {
+                            open.levels.pop();
+                        }
+                        open.levels[level].opened_row = None;
+                    }
+                }
+            }
+            PointerEventKind::Leave { .. } => {
+                let keep = current.opened_row;
+                if current.hovered != keep {
+                    current.hovered = keep;
+                    self.draw_menu(level);
+                }
+            }
+            PointerEventKind::Release { button, .. } if button == BTN_LEFT || button == BTN_RIGHT => {
+                let Some(row) = row else {
+                    return;
+                };
+                let entry = &current.rows[row];
+                if entry.opens_more() {
+                    return;
+                }
+                let order = tray::Command::Pick {
+                    service: open.service.clone(),
+                    menu: open.menu.clone(),
+                    id: entry.id,
+                };
+                if let Some(orders) = self.tray.as_ref() {
+                    let _ = orders.send(order);
+                }
+                self.close_menu();
+            }
+            _ => {}
+        }
+    }
+
+    fn draw_menu(&mut self, level: usize) {
+        let Some(open) = self.menu.as_mut() else {
+            return;
+        };
+        let Some(current) = open.levels.get_mut(level) else {
+            return;
+        };
+        if !current.configured {
+            return;
+        }
+        let scale = current.scale.max(1);
+        let (width, height) = (current.width * scale, current.height * scale);
+        current.canvas.resize(width, height);
+        menu::draw(&mut current.canvas, &mut self.text, &current.rows, current.hovered, &self.config.theme, scale);
+
+        let Ok((buffer, target)) =
+            self.pool.create_buffer(width, height, width * 4, wl_shm::Format::Argb8888)
+        else {
+            tracing::warn!("could not get a buffer for the tray menu");
+            return;
+        };
+        let bytes = current.canvas.as_bytes();
+        let len = target.len().min(bytes.len());
+        target[..len].copy_from_slice(&bytes[..len]);
+
+        let surface = current.popup.wl_surface();
+        surface.set_buffer_scale(scale);
+        surface.damage_buffer(0, 0, width, height);
+        if let Err(err) = buffer.attach_to(surface) {
+            tracing::warn!(?err, "could not attach the tray menu");
+            return;
+        }
+        surface.commit();
+    }
+
     fn nothing_to_draw(&self) -> bool {
         crate::layout::nothing_to_show(&self.desktop)
     }
 
     fn redraw_if_needed(&mut self) {
-        if self.dirty && self.configured && self.width > 0 {
-            self.draw();
+        for index in 0..self.bars.len() {
+            let bar = &self.bars[index];
+            if bar.dirty && bar.configured && bar.width > 0 {
+                self.draw(index);
+            }
         }
     }
 
-    fn draw(&mut self) {
-        self.dirty = false;
-        let (width, height) = (self.width * self.scale, self.height * self.scale);
-        self.canvas.resize(width, height);
+    fn draw(&mut self, index: usize) {
+        let several = self.bars.len() > 1;
+        let bar = &mut self.bars[index];
+        bar.dirty = false;
+        let (width, height) = (bar.width * bar.scale, bar.height * bar.scale);
+        bar.canvas.resize(width, height);
 
-        let scale = self.scale as f32;
+        let mut desktop = self.desktop.clone();
+        if several {
+            desktop.windows.retain(|window| window.output.is_empty() || window.output == bar.name);
+        }
+
+        let scale = bar.scale as f32;
         let time = self.clock.time.clone();
         let date = self.clock.date.clone();
         let resources = self.readout.label();
@@ -486,9 +852,9 @@ impl Panel {
             PanelPosition::Left | PanelPosition::Right
         );
         let show_resources = if vertical {
-            height >= 420 * self.scale
+            height >= 420 * bar.scale
         } else {
-            width >= 900 * self.scale
+            width >= 900 * bar.scale
         };
 
         let mut mono = |text: &str, size: f32| -> i32 {
@@ -508,12 +874,12 @@ impl Panel {
 
         let text = &mut self.text;
         let items = if vertical {
-            layout::layout_vertical(width, height, &self.desktop, show_resources)
+            layout::layout_vertical(width, height, &desktop, show_resources)
         } else {
             layout::layout(
                 width,
                 height,
-                &self.desktop,
+                &desktop,
                 &measured,
                 &self.status,
                 |title| text.measure(&Label::new(title).size(draw::LABEL_SIZE * scale)).0 as i32,
@@ -523,23 +889,23 @@ impl Panel {
 
         let elapsed = self.started.elapsed().as_secs_f64();
         let pattern = draw::panel_pattern(&self.config.theme);
-        self.mask.prepare_scrolling(width, height, &pattern, pattern.phase(elapsed), scale);
+        bar.mask.prepare_scrolling(width, height, &pattern, pattern.phase(elapsed), scale);
         let frame = draw::Frame {
             theme: &self.config.theme,
-            pointer: self.pointer_position.map(|(x, y)| (x * self.scale, y * self.scale)),
+            pointer: bar.pointer_position.map(|(x, y)| (x * bar.scale, y * bar.scale)),
             time: &time,
             date: &date,
             resources: &resources,
             cpu: &cpu,
             memory: &memory,
-            mask: &self.mask,
+            mask: &bar.mask,
             color_phase: pattern.color_phase(elapsed),
             position: self.config.panel.position,
             tray: &self.tray_items,
             opacity: self.config.panel.opacity,
         };
-        draw::draw(&mut self.canvas, &mut self.text, &items, &frame);
-        self.items = items;
+        draw::draw(&mut bar.canvas, &mut self.text, &items, &frame);
+        bar.items = items;
 
         let stride = width * 4;
         let Ok((buffer, target)) =
@@ -548,7 +914,7 @@ impl Panel {
             tracing::warn!("could not get a buffer for the panel");
             return;
         };
-        let bytes = self.canvas.as_bytes();
+        let bytes = bar.canvas.as_bytes();
         if let Some(path) = std::env::var_os("SPECTRE_DUMP") {
             if !self.dumped {
                 self.dumped = true;
@@ -561,14 +927,14 @@ impl Panel {
         let len = target.len().min(bytes.len());
         target[..len].copy_from_slice(&bytes[..len]);
 
-        let surface = self.layer.wl_surface();
-        surface.set_buffer_scale(self.scale);
+        let surface = bar.layer.wl_surface();
+        surface.set_buffer_scale(bar.scale);
         surface.damage_buffer(0, 0, width, height);
         if let Err(err) = buffer.attach_to(surface) {
             tracing::warn!(?err, "could not attach the panel buffer");
             return;
         }
-        self.layer.commit();
+        bar.layer.commit();
     }
 }
 
@@ -577,13 +943,17 @@ impl CompositorHandler for Panel {
         &mut self,
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
-        _surface: &wl_surface::WlSurface,
+        surface: &wl_surface::WlSurface,
         new_factor: i32,
     ) {
+        let Some(index) = self.bar_for_surface(surface) else {
+            return;
+        };
         let scale = new_factor.max(1);
-        if scale != self.scale {
-            self.scale = scale;
-            self.dirty = true;
+        let bar = &mut self.bars[index];
+        if scale != bar.scale {
+            bar.scale = scale;
+            bar.dirty = true;
             self.redraw_if_needed();
         }
     }
@@ -627,27 +997,81 @@ impl CompositorHandler for Panel {
 }
 
 impl LayerShellHandler for Panel {
-    fn closed(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, _layer: &LayerSurface) {
-        self.exit = true;
+    fn closed(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, layer: &LayerSurface) {
+        self.bars.retain(|bar| &bar.layer != layer);
+        if self.bars.is_empty() {
+            tracing::info!("no screen left for the panel");
+        }
     }
 
     fn configure(
         &mut self,
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
-        _layer: &LayerSurface,
+        layer: &LayerSurface,
         configure: LayerSurfaceConfigure,
         _serial: u32,
     ) {
+        let Some(bar) = self.bars.iter_mut().find(|bar| &bar.layer == layer) else {
+            return;
+        };
         let (w, h) = configure.new_size;
-        tracing::debug!(w, h, "layer surface configured");
-        self.width = if w == 0 { self.width.max(1) } else { w as i32 };
+        tracing::debug!(w, h, name = %bar.name, "layer surface configured");
+        bar.width = if w == 0 { bar.width.max(1) } else { w as i32 };
         if h != 0 {
-            self.height = h as i32;
+            bar.height = h as i32;
         }
-        self.configured = true;
-        self.dirty = true;
+        bar.configured = true;
+        bar.dirty = true;
         self.redraw_if_needed();
+    }
+}
+
+impl PopupHandler for Panel {
+    fn configure(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        popup: &Popup,
+        _config: PopupConfigure,
+    ) {
+        let Some(level) = self.menu_level_for(popup.wl_surface()) else {
+            return;
+        };
+        if let Some(open) = self.menu.as_mut() {
+            open.levels[level].configured = true;
+        }
+        self.draw_menu(level);
+    }
+
+    fn done(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, popup: &Popup) {
+        let Some(level) = self.menu_level_for(popup.wl_surface()) else {
+            return;
+        };
+        if level == 0 {
+            self.close_menu();
+            return;
+        }
+        if let Some(open) = self.menu.as_mut() {
+            while open.levels.len() > level {
+                open.levels.pop();
+            }
+            open.levels[level - 1].opened_row = None;
+        }
+    }
+}
+
+impl WindowHandler for Panel {
+    fn request_close(&mut self, _c: &Connection, _q: &QueueHandle<Self>, _w: &Window) {}
+
+    fn configure(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _window: &Window,
+        _configure: WindowConfigure,
+        _serial: u32,
+    ) {
     }
 }
 
@@ -656,9 +1080,33 @@ impl OutputHandler for Panel {
         &mut self.output_state
     }
 
-    fn new_output(&mut self, _c: &Connection, _q: &QueueHandle<Self>, _o: wl_output::WlOutput) {}
-    fn update_output(&mut self, _c: &Connection, _q: &QueueHandle<Self>, _o: wl_output::WlOutput) {}
-    fn output_destroyed(&mut self, _c: &Connection, _q: &QueueHandle<Self>, _o: wl_output::WlOutput) {}
+    fn new_output(&mut self, _c: &Connection, qh: &QueueHandle<Self>, output: wl_output::WlOutput) {
+        if self.bars.iter().any(|bar| bar.output == output) {
+            return;
+        }
+        self.add_bar(qh, output);
+    }
+
+    fn update_output(&mut self, _c: &Connection, _q: &QueueHandle<Self>, output: wl_output::WlOutput) {
+        let name = self.output_name(&output);
+        if let Some(bar) = self.bars.iter_mut().find(|bar| bar.output == output) {
+            if bar.name != name {
+                bar.name = name;
+                bar.dirty = true;
+            }
+        }
+        self.redraw_if_needed();
+    }
+
+    fn output_destroyed(&mut self, _c: &Connection, _q: &QueueHandle<Self>, output: wl_output::WlOutput) {
+        let gone = self.menu_wish.as_ref().is_some_and(|wish| wish.output == output);
+        if gone {
+            self.menu_wish = None;
+        }
+        self.close_menu();
+        self.bars.retain(|bar| bar.output != output);
+        self.mark_all();
+    }
 }
 
 impl SeatHandler for Panel {
@@ -677,7 +1125,10 @@ impl SeatHandler for Panel {
     ) {
         if capability == Capability::Pointer && self.pointer.is_none() {
             match self.seat_state.get_pointer(qh, &seat) {
-                Ok(pointer) => self.pointer = Some(pointer),
+                Ok(pointer) => {
+                    self.pointer = Some(pointer);
+                    self.seat = Some(seat);
+                }
                 Err(err) => tracing::warn!(?err, "no pointer for the panel"),
             }
         }
@@ -694,8 +1145,10 @@ impl SeatHandler for Panel {
             if let Some(pointer) = self.pointer.take() {
                 pointer.release();
             }
-            self.pointer_position = None;
-            self.dirty = true;
+            for bar in &mut self.bars {
+                bar.pointer_position = None;
+                bar.dirty = true;
+            }
         }
     }
 
@@ -711,31 +1164,38 @@ impl PointerHandler for Panel {
         events: &[PointerEvent],
     ) {
         for event in events {
-            if &event.surface != self.layer.wl_surface() {
+            if let Some(level) = self.menu_level_for(&event.surface) {
+                self.menu_pointer(level, event);
                 continue;
             }
+            let Some(index) = self.bar_for_surface(&event.surface) else {
+                continue;
+            };
             let (x, y) = (event.position.0 as i32, event.position.1 as i32);
+            let scale = self.bars[index].scale;
             match event.kind {
                 PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
-                    if self.pointer_position != Some((x, y)) {
-                        self.pointer_position = Some((x, y));
-                        self.dirty = true;
+                    let bar = &mut self.bars[index];
+                    if bar.pointer_position != Some((x, y)) {
+                        bar.pointer_position = Some((x, y));
+                        bar.dirty = true;
                     }
                 }
                 PointerEventKind::Leave { .. } => {
-                    self.pointer_position = None;
-                    self.dirty = true;
+                    let bar = &mut self.bars[index];
+                    bar.pointer_position = None;
+                    bar.dirty = true;
                 }
-                PointerEventKind::Press { button, .. } if button == BTN_LEFT => {
-                    self.click(x * self.scale, y * self.scale);
+                PointerEventKind::Press { button, serial, .. } if button == BTN_LEFT => {
+                    self.click(index, x * scale, y * scale, serial);
                 }
-                PointerEventKind::Press { button, .. } if button == BTN_RIGHT => {
-                    self.right_click(x * self.scale, y * self.scale);
+                PointerEventKind::Press { button, serial, .. } if button == BTN_RIGHT => {
+                    self.right_click(index, x * scale, y * scale, serial);
                 }
                 PointerEventKind::Axis { vertical, .. } => {
                     let steps = wheel_steps(&vertical);
                     if steps != 0 {
-                        self.scroll_over(x * self.scale, y * self.scale, steps);
+                        self.scroll_over(index, x * scale, y * scale, steps);
                     }
                 }
                 _ => {}

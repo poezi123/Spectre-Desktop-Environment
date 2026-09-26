@@ -2675,6 +2675,7 @@ dependencies = [
  "anyhow",
  "png 0.18.1",
  "resvg",
+ "serde",
  "smithay-client-toolkit 0.21.1",
  "spectre-config",
  "spectre-draw",

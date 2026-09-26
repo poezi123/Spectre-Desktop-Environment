@@ -11,6 +11,7 @@ const WATCHER_NAME: &str = "org.kde.StatusNotifierWatcher";
 const WATCHER_PATH: &str = "/StatusNotifierWatcher";
 const ITEM_INTERFACE: &str = "org.kde.StatusNotifierItem";
 const DEFAULT_ITEM_PATH: &str = "/StatusNotifierItem";
+const MENU_INTERFACE: &str = "com.canonical.dbusmenu";
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,15 +22,32 @@ pub struct Item {
     pub icon: Option<Image>,
     pub letter: String,
     pub passive: bool,
+    pub menu: Option<String>,
+    pub is_menu: bool,
 }
 
 #[derive(Debug)]
 pub enum Command {
     Activate { service: String, path: String, at: (i32, i32) },
     Context { service: String, path: String, at: (i32, i32) },
+    OpenMenu { service: String, menu: String },
+    Pick { service: String, menu: String, id: i32 },
 }
 
-pub fn start(updates: LoopSender<Vec<Item>>) -> Option<Sender<Command>> {
+#[derive(Debug)]
+pub enum Update {
+    Items(Vec<Item>),
+    Menu { service: String, menu: String, entries: Vec<crate::menu::Entry> },
+}
+
+#[derive(serde::Deserialize, zbus::zvariant::Type)]
+struct Layout {
+    _id: i32,
+    _properties: std::collections::HashMap<String, zbus::zvariant::OwnedValue>,
+    children: Vec<zbus::zvariant::OwnedValue>,
+}
+
+pub fn start(updates: LoopSender<Update>) -> Option<Sender<Command>> {
     let (commands, orders) = std::sync::mpsc::channel();
     let known: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let watcher = Watcher { known: known.clone() };
@@ -93,7 +111,7 @@ fn tend_the_tray(
     connection: zbus::blocking::Connection,
     known: Arc<Mutex<Vec<String>>>,
     orders: Receiver<Command>,
-    updates: LoopSender<Vec<Item>>,
+    updates: LoopSender<Update>,
 ) {
     let mut shown: Vec<Item> = Vec::new();
     let mut icons = crate::icons::Icons::new();
@@ -104,6 +122,15 @@ fn tend_the_tray(
             }
             Ok(Command::Context { service, path, at }) => {
                 call(&connection, &service, &path, "ContextMenu", at);
+            }
+            Ok(Command::OpenMenu { service, menu }) => {
+                let entries = fetch_menu(&connection, &service, &menu).unwrap_or_default();
+                if updates.send(Update::Menu { service, menu, entries }).is_err() {
+                    return;
+                }
+            }
+            Ok(Command::Pick { service, menu, id }) => {
+                pick(&connection, &service, &menu, id);
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
@@ -126,7 +153,7 @@ fn tend_the_tray(
         items.retain(|item| !item.passive);
         if items != shown {
             shown = items.clone();
-            if updates.send(items).is_err() {
+            if updates.send(Update::Items(items)).is_err() {
                 return;
             }
         }
@@ -149,6 +176,76 @@ fn call(
     }
 }
 
+fn fetch_menu(
+    connection: &zbus::blocking::Connection,
+    service: &str,
+    menu: &str,
+) -> Option<Vec<crate::menu::Entry>> {
+    let proxy = zbus::blocking::Proxy::<'_>::new(connection, service, menu, MENU_INTERFACE).ok()?;
+    let _ = proxy.call_method("AboutToShow", &(0i32,));
+    let mut entries = read_layout(&proxy)?;
+
+    let mut changed = false;
+    for id in submenu_ids(&entries) {
+        let answer: Result<bool, _> = proxy.call("AboutToShow", &(id,));
+        if answer.unwrap_or(false) {
+            changed = true;
+        }
+    }
+    if changed {
+        entries = read_layout(&proxy)?;
+    }
+    Some(entries)
+}
+
+fn read_layout(proxy: &zbus::blocking::Proxy<'_>) -> Option<Vec<crate::menu::Entry>> {
+    let names: Vec<&str> = Vec::new();
+    let reply = match proxy.call_method("GetLayout", &(0i32, -1i32, names)) {
+        Ok(reply) => reply,
+        Err(err) => {
+            tracing::warn!(?err, "the tray icon did not hand over its menu");
+            return None;
+        }
+    };
+    let body = reply.body();
+    let (_revision, root): (u32, Layout) = match body.deserialize() {
+        Ok(layout) => layout,
+        Err(err) => {
+            tracing::warn!(?err, "the tray menu could not be read");
+            return None;
+        }
+    };
+    let mut entries = Vec::new();
+    for child in &root.children {
+        if let Some(entry) = crate::menu::entry_from(child) {
+            entries.push(entry);
+        }
+    }
+    Some(entries)
+}
+
+fn submenu_ids(entries: &[crate::menu::Entry]) -> Vec<i32> {
+    let mut ids = Vec::new();
+    for entry in entries {
+        if entry.opens_more() {
+            ids.push(entry.id);
+            ids.extend(submenu_ids(&entry.children));
+        }
+    }
+    ids
+}
+
+fn pick(connection: &zbus::blocking::Connection, service: &str, menu: &str, id: i32) {
+    let proxy = zbus::blocking::Proxy::<'_>::new(connection, service, menu, MENU_INTERFACE);
+    let Ok(proxy) = proxy else {
+        return;
+    };
+    let nothing = zbus::zvariant::Value::I32(0);
+    if let Err(err) = proxy.call_method("Event", &(id, "clicked", nothing, 0u32)) {
+        tracing::debug!(?err, %service, id, "the tray menu did not take the click");
+    }
+}
+
 fn read_item(
     connection: &zbus::blocking::Connection,
     service: &str,
@@ -161,6 +258,8 @@ fn read_item(
     let icon_name: String;
     let own_folder: String;
     let status: String;
+    let menu: Option<String>;
+    let is_menu: bool;
     {
         let proxy = zbus::blocking::Proxy::<'_>::new(
             connection,
@@ -175,6 +274,9 @@ fn read_item(
         icon_name = proxy.get_property("IconName").unwrap_or_default();
         own_folder = proxy.get_property("IconThemePath").unwrap_or_default();
         status = proxy.get_property("Status").unwrap_or_default();
+        is_menu = proxy.get_property("ItemIsMenu").unwrap_or(false);
+        let path: Option<zbus::zvariant::OwnedObjectPath> = proxy.get_property("Menu").ok();
+        menu = path.map(|path| path.to_string()).filter(|path| path != "/");
     }
     if title.is_empty() && id.is_empty() {
         return None;
@@ -195,7 +297,16 @@ fn read_item(
         false => title,
     };
     let passive = status.eq_ignore_ascii_case("passive");
-    Some(Item { service: name, path, letter: short_name(&shown), title: shown, icon, passive })
+    Some(Item {
+        service: name,
+        path,
+        letter: short_name(&shown),
+        title: shown,
+        icon,
+        passive,
+        menu,
+        is_menu,
+    })
 }
 
 pub fn split_service(service: &str) -> (String, String) {

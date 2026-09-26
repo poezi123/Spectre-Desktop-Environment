@@ -502,6 +502,7 @@ mod tests {
                 focused: true,
                 minimized: false,
                 fullscreen: false,
+                output: String::new(),
             }],
             ..Default::default()
         };

@@ -97,6 +97,8 @@ pub struct Window {
     pub minimized: bool,
     #[serde(default)]
     pub fullscreen: bool,
+    #[serde(default)]
+    pub output: String,
 }
 
 #[cfg(test)]
@@ -116,6 +118,7 @@ mod tests {
             focused,
             minimized: false,
             fullscreen: false,
+            output: String::new(),
         }
     }
 

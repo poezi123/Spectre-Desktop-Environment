@@ -297,6 +297,7 @@ mod tests {
                     focused: i == 0,
                     minimized: false,
                     fullscreen: false,
+                    output: String::new(),
                 })
                 .collect(),
             ..Default::default()
