@@ -19,6 +19,9 @@ use crate::state::Spectre;
 const CASCADE_STEP: i32 = 28;
 const MOVE_STEP: i32 = 64;
 
+
+pub type ScreenMove = (Rectangle<i32, Logical>, Point<i32, Logical>);
+
 impl Spectre {
     pub fn active_output(&self) -> Option<Output> {
         let pos = self.pointer_position();
@@ -953,7 +956,7 @@ impl Spectre {
         self.mark_dirty();
     }
 
-    pub fn carry_windows(&mut self, moves: &[(Rectangle<i32, Logical>, Point<i32, Logical>)]) {
+    pub fn carry_windows(&mut self, moves: &[ScreenMove]) {
         let areas: Vec<Rectangle<i32, Logical>> = moves.iter().map(|(area, _)| *area).collect();
         let shift_for = |place: Rectangle<i32, Logical>| -> Option<Point<i32, Logical>> {
             let home = home_of(place, &areas)?;
