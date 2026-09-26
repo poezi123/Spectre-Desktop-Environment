@@ -109,6 +109,7 @@ pub struct Spectre {
     pub screenshot: Option<crate::screenshot::Wish>,
     pub clipboard_image: Option<std::sync::Arc<Vec<u8>>>,
     pub flash: Option<Instant>,
+    pub osd: Option<crate::osd::Osd>,
     pub region: Option<crate::region::Pick>,
     pub lock_state: smithay::wayland::session_lock::SessionLockManagerState,
     pub lock: Option<crate::lock::Lock>,
@@ -253,6 +254,7 @@ impl Spectre {
             screenshot: None,
             clipboard_image: None,
             flash: None,
+            osd: None,
             region: None,
             lock_state,
             lock: None,
@@ -473,7 +475,7 @@ impl Spectre {
                 return Some(TRANSITION_INTERVAL);
             }
         }
-        if self.transition.is_some() {
+        if self.transition.is_some() || self.osd.is_some() {
             return Some(TRANSITION_INTERVAL);
         }
         let windows_moving = !self.opening.is_empty() || !self.closing.is_empty();
@@ -633,6 +635,10 @@ impl Spectre {
         self.watch_for_idleness();
         if self.flash.is_some_and(|started| started.elapsed() >= crate::screenshot::FLASH) {
             self.flash = None;
+        }
+        if self.osd.is_some_and(|osd| osd.is_over(Instant::now())) {
+            self.osd = None;
+            self.mark_dirty();
         }
         self.forget_stopped_xwayland();
         self.finish_transition();

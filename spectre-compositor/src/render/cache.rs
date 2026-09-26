@@ -21,6 +21,7 @@ pub enum Slot {
     Flash,
     Dim(u8),
     Edge(u8),
+    Osd(u8),
 }
 
 #[derive(Debug, Default)]

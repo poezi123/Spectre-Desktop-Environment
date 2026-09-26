@@ -134,6 +134,9 @@ fn build_output_elements(
         elements.push(SpectreElement::Plain(element));
     }
 
+    let osd = osd_elements(state, output, renderer, cache, scale);
+    elements.extend(osd.into_iter().map(SpectreElement::Plain));
+
     let picking = region_elements(state, cache, geometry, scale);
     elements.extend(picking.into_iter().map(SpectreElement::Plain));
 
@@ -802,6 +805,69 @@ fn region_elements(
         let physical: Rectangle<i32, Physical> = band.to_physical_precise_round(scale);
         let slot = Slot::Dim(index as u8);
         elements.push(WorkspaceElement::Solid(cache.solid(slot, physical, shade, Kind::Unspecified)));
+    }
+    elements
+}
+
+fn osd_elements(
+    state: &Spectre,
+    output: &Output,
+    renderer: &mut GlesRenderer,
+    cache: &mut RenderCache,
+    scale: f64,
+) -> Vec<WorkspaceElement> {
+    let mut elements = Vec::new();
+    let Some(osd) = state.osd else {
+        return elements;
+    };
+    if state.active_output().as_ref() != Some(output) {
+        return elements;
+    }
+    let Some(screen) = state.workspaces.output_geometry(output) else {
+        return elements;
+    };
+    let alpha = osd.alpha(std::time::Instant::now());
+    if alpha <= 0.0 {
+        return elements;
+    }
+    let palette = &state.config.theme.palette;
+    let boxes = osd.boxes(screen.size);
+
+    let mut text = state.text.borrow_mut();
+    let title = spectre_text::Label::new(osd.title()).size(13.0).color(palette.text);
+    let amount = osd.amount();
+    let number = spectre_text::Label::new(&amount)
+        .size(13.0)
+        .color(palette.text_dim)
+        .family(spectre_text::FontFamily::Monospace);
+    let top = boxes.card.loc.y + crate::osd::INSET - 4;
+    let left = Point::from((boxes.card.loc.x + crate::osd::INSET, top));
+    if let Some(element) = text.element(renderer, &title, left, scale, alpha) {
+        elements.push(WorkspaceElement::Text(element));
+    }
+    let width = text.measure(&number).w;
+    let right_edge = boxes.card.loc.x + boxes.card.size.w - crate::osd::INSET;
+    let right = Point::from((right_edge - width, top));
+    if let Some(element) = text.element(renderer, &number, right, scale, alpha) {
+        elements.push(WorkspaceElement::Text(element));
+    }
+
+    let fade = |color: Color| {
+        let [r, g, b, a] = color.to_premultiplied();
+        [r * alpha, g * alpha, b * alpha, a * alpha]
+    };
+    let layers = [
+        (boxes.fill, fade(palette.accent.sample(0.5))),
+        (boxes.track, fade(palette.line)),
+        (boxes.card, fade(palette.elevated.alpha(0.95))),
+    ];
+    for (index, (area, color)) in layers.into_iter().enumerate() {
+        if area.size.w <= 0 {
+            continue;
+        }
+        let physical: Rectangle<i32, Physical> = area.to_physical_precise_round(scale);
+        let element = cache.solid(Slot::Osd(index as u8), physical, color, Kind::Unspecified);
+        elements.push(WorkspaceElement::Solid(element));
     }
     elements
 }

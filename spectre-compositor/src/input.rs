@@ -231,10 +231,31 @@ impl Spectre {
 
     fn turn_the_volume(&mut self, step: i32) {
         crate::with_default_child_signal(|| spectre_status::Sound::change(step));
+        self.show_the_volume();
+    }
+
+    fn toggle_the_sound(&mut self) {
+        crate::with_default_child_signal(spectre_status::Sound::toggle_mute);
+        self.show_the_volume();
+    }
+
+    fn show_the_volume(&mut self) {
+        let Some(sound) = crate::with_default_child_signal(spectre_status::Sound::read) else {
+            return;
+        };
+        let what = crate::osd::What::Volume;
+        self.osd = Some(crate::osd::Osd::new(what, sound.percent, sound.muted));
+        self.mark_dirty();
     }
 
     fn turn_the_brightness(&mut self, step: i32) {
         crate::with_default_child_signal(|| spectre_status::Brightness::change(step));
+        let Some(brightness) = spectre_status::Brightness::read() else {
+            return;
+        };
+        let what = crate::osd::What::Brightness;
+        self.osd = Some(crate::osd::Osd::new(what, brightness.percent, false));
+        self.mark_dirty();
     }
 
     fn start_region(&mut self) {
@@ -384,9 +405,7 @@ impl Spectre {
             Action::LockSession => self.lock_session(),
             Action::VolumeUp => self.turn_the_volume(5),
             Action::VolumeDown => self.turn_the_volume(-5),
-            Action::VolumeMute => {
-                crate::with_default_child_signal(spectre_status::Sound::toggle_mute);
-            }
+            Action::VolumeMute => self.toggle_the_sound(),
             Action::BrightnessUp => self.turn_the_brightness(10),
             Action::BrightnessDown => self.turn_the_brightness(-10),
             Action::Screenshot => self.want_screenshot(crate::screenshot::Wish::Screen),

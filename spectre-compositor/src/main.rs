@@ -14,6 +14,7 @@ mod workspace;
 mod constraints;
 mod idle;
 mod lock;
+mod osd;
 mod region;
 mod screenshot;
 mod xwayland;
