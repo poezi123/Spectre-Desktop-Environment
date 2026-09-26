@@ -513,7 +513,10 @@ impl Panel {
             }
             Item::Launcher => self.send(Request::ToggleLauncher),
             Item::Resources => self.open_system_monitor(),
-            Item::Sound { .. } => self.touch_the_sound(rect, x),
+            Item::Sound { .. } => {
+                let scale = self.bars[bar].scale;
+                self.touch_the_sound(rect, x, scale);
+            }
             Item::Battery { .. } => {}
             Item::Tray { index } => {
                 let is_menu = self.tray_items.get(index).is_some_and(|item| item.is_menu);
@@ -577,10 +580,10 @@ impl Panel {
         }
     }
 
-    fn touch_the_sound(&mut self, chip: Rect, x: i32) {
-        match layout::on_the_sound_bar(chip, x) {
+    fn touch_the_sound(&mut self, chip: Rect, x: i32, scale: i32) {
+        match layout::on_the_sound_bar(chip, x, scale) {
             true => {
-                spectre_status::Sound::set(layout::sound_percent(chip, x));
+                spectre_status::Sound::set(layout::sound_percent(chip, x, scale));
             }
             false => {
                 spectre_status::Sound::toggle_mute();
@@ -976,7 +979,6 @@ impl Panel {
             desktop.windows.retain(|window| window.output.is_empty() || window.output == bar.name);
         }
 
-        let scale = bar.scale as f32;
         let time = self.clock.time.clone();
         let date = self.clock.date.clone();
         let resources = self.readout.label();
@@ -986,14 +988,13 @@ impl Panel {
             PanelPosition::Left | PanelPosition::Right
         );
         let show_resources = if vertical {
-            height >= 420 * bar.scale
+            bar.height >= 420
         } else {
-            width >= 900 * bar.scale
+            bar.width >= 900
         };
 
         let mut mono = |text: &str, size: f32| -> i32 {
-            let label =
-                Label::new(text).size(size * scale).family(spectre_text::FontFamily::Monospace);
+            let label = Label::new(text).size(size).family(spectre_text::FontFamily::Monospace);
             self.text.measure(&label).0 as i32
         };
         let battery_text = match self.status.battery {
@@ -1007,19 +1008,21 @@ impl Panel {
         };
 
         let text = &mut self.text;
-        let items = if vertical {
-            layout::layout_vertical(width, height, &desktop, show_resources)
+        let logical = if vertical {
+            layout::layout_vertical(bar.width, bar.height, &desktop, show_resources)
         } else {
             layout::layout(
-                width,
-                height,
+                bar.width,
+                bar.height,
                 &desktop,
                 &measured,
                 &self.status,
-                |title| text.measure(&Label::new(title).size(draw::LABEL_SIZE * scale)).0 as i32,
+                |title| text.measure(&Label::new(title).size(draw::LABEL_SIZE)).0 as i32,
                 show_resources,
             )
         };
+        let items = layout::scaled(logical, bar.scale);
+        let scale = bar.scale as f32;
 
         let elapsed = self.started.elapsed().as_secs_f64();
         let pattern = draw::panel_pattern(&self.config.theme);
@@ -1037,6 +1040,7 @@ impl Panel {
             position: self.config.panel.position,
             tray: &self.tray_items,
             opacity: self.config.panel.opacity,
+            scale: bar.scale,
         };
         draw::draw(&mut bar.canvas, &mut self.text, &items, &frame);
         bar.items = items;
@@ -1083,10 +1087,10 @@ impl CompositorHandler for Panel {
         let Some(index) = self.bar_for_surface(surface) else {
             return;
         };
-        tracing::debug!(new_factor, "the panel draws at scale 1 and lets the compositor enlarge it");
+        let scale = new_factor.max(1);
         let bar = &mut self.bars[index];
-        if bar.scale != 1 {
-            bar.scale = 1;
+        if scale != bar.scale {
+            bar.scale = scale;
             bar.dirty = true;
             self.redraw_if_needed();
         }

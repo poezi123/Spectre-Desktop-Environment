@@ -24,11 +24,20 @@ pub struct Frame<'a> {
     pub color_phase: f32,
     pub position: PanelPosition,
     pub opacity: f32,
+    pub scale: i32,
 }
 
 impl Frame<'_> {
     fn vertical(&self) -> bool {
         matches!(self.position, PanelPosition::Left | PanelPosition::Right)
+    }
+
+    fn size(&self, points: f32) -> f32 {
+        points * self.scale as f32
+    }
+
+    fn px(&self, pixels: i32) -> i32 {
+        pixels * self.scale
     }
 }
 
@@ -38,11 +47,12 @@ pub fn draw(canvas: &mut Canvas, text: &mut TextRenderer, items: &[Placed], fram
 
     canvas.fill_pattern(bounds, frame.mask, palette.surface, &palette.accent, frame.color_phase);
 
+    let line = frame.px(1);
     let hairline = match frame.position {
-        PanelPosition::Bottom => Rect::new(0, 0, bounds.w, 1),
-        PanelPosition::Top => Rect::new(0, bounds.h - 1, bounds.w, 1),
-        PanelPosition::Left => Rect::new(bounds.w - 1, 0, 1, bounds.h),
-        PanelPosition::Right => Rect::new(0, 0, 1, bounds.h),
+        PanelPosition::Bottom => Rect::new(0, 0, bounds.w, line),
+        PanelPosition::Top => Rect::new(0, bounds.h - line, bounds.w, line),
+        PanelPosition::Left => Rect::new(bounds.w - line, 0, line, bounds.h),
+        PanelPosition::Right => Rect::new(0, 0, line, bounds.h),
     };
     canvas.fill_rect(hairline, palette.line);
     canvas.fade(frame.opacity);
@@ -68,19 +78,23 @@ fn draw_item(
 ) {
     let palette = &frame.theme.palette;
     let rect = placed.rect;
+    let label_size = frame.size(LABEL_SIZE);
+    let date_size = frame.size(DATE_SIZE);
+    let small_size = frame.size(DATE_SIZE + 1.0);
+    let padding = frame.px(CHIP_PADDING);
 
     match &placed.item {
         Item::Launcher => {
-            plate(canvas, rect, hovered, palette);
+            plate(canvas, rect, hovered, palette, frame.scale);
             spectre_mark(canvas, rect);
         }
         Item::Session => {
-            plate(canvas, rect, hovered, palette);
+            plate(canvas, rect, hovered, palette, frame.scale);
             let color = if hovered { palette.danger_hover } else { palette.text_dim };
-            power_icon(canvas, rect, color);
+            power_icon(canvas, rect, color, frame.scale);
         }
         Item::Workspace { index, active, occupied } => {
-            plate(canvas, rect, hovered, palette);
+            plate(canvas, rect, hovered, palette, frame.scale);
             let color = match (active, occupied) {
                 (true, _) => palette.text,
                 (false, true) => palette.text_dim,
@@ -90,17 +104,19 @@ fn draw_item(
                 canvas,
                 text,
                 rect,
-                &Label::new(&index.to_string()).size(LABEL_SIZE).color(color).bold(*active),
+                &Label::new(&index.to_string()).size(label_size).color(color).bold(*active),
             );
             if *active {
-                accent_underline(canvas, rect, palette);
+                accent_underline(canvas, rect, palette, frame.scale);
             } else if *occupied {
-                let dot = Rect::new(rect.x + rect.w / 2 - 1, rect.bottom() - UNDERLINE - 2, 2, 2);
-                canvas.fill_rect(dot, palette.text_muted);
+                let dot_size = frame.px(2);
+                let x = rect.x + rect.w / 2 - dot_size / 2;
+                let y = rect.bottom() - frame.px(UNDERLINE) - dot_size;
+                canvas.fill_rect(Rect::new(x, y, dot_size, dot_size), palette.text_muted);
             }
         }
         Item::Task { title, focused, minimized, .. } => {
-            plate(canvas, rect, hovered, palette);
+            plate(canvas, rect, hovered, palette, frame.scale);
             let color = match (focused, minimized) {
                 (true, _) => palette.text,
                 (false, true) => palette.text_muted,
@@ -112,23 +128,23 @@ fn draw_item(
                     canvas,
                     text,
                     rect,
-                    &Label::new(&initial).size(LABEL_SIZE).color(color).bold(*focused),
+                    &Label::new(&initial).size(label_size).color(color).bold(*focused),
                 );
             } else {
-                let budget = (rect.w - CHIP_PADDING).max(1) as u32;
+                let budget = (rect.w - padding).max(1) as u32;
                 let label = Label::new(title)
-                    .size(LABEL_SIZE)
+                    .size(label_size)
                     .color(color)
                     .bold(*focused)
                     .max_width(budget)
                     .ellipsis(EllipsisSide::End);
                 let image = text.rasterise(&label);
-                let x = rect.x + CHIP_PADDING / 2;
+                let x = rect.x + padding / 2;
                 let y = rect.y + (rect.h - image.height as i32) / 2;
                 canvas.draw_image(x, y, &image);
             }
             if *focused {
-                accent_underline(canvas, rect, palette);
+                accent_underline(canvas, rect, palette, frame.scale);
             }
         }
         Item::Resources => {
@@ -137,8 +153,8 @@ fn draw_item(
                     canvas,
                     text,
                     rect,
-                    (frame.cpu, DATE_SIZE, palette.text_dim),
-                    (frame.memory, DATE_SIZE, palette.text_muted),
+                    (frame.cpu, date_size, palette.text_dim),
+                    (frame.memory, date_size, palette.text_muted),
                 );
             } else {
                 centre_label(
@@ -146,7 +162,7 @@ fn draw_item(
                     text,
                     rect,
                     &Label::new(frame.resources)
-                        .size(DATE_SIZE + 1.0)
+                        .size(small_size)
                         .color(palette.text_dim)
                         .family(spectre_text::FontFamily::Monospace),
                 );
@@ -158,9 +174,11 @@ fn draw_item(
             };
             match item.icon.as_ref() {
                 Some(icon) => {
-                    let x = rect.x + (rect.w - icon.width as i32) / 2;
-                    let y = rect.y + (rect.h - icon.height as i32) / 2;
-                    canvas.draw_image(x, y, icon);
+                    let side = frame.px(crate::tray::ICON_SIZE as i32);
+                    let image = crate::tray::scaled(icon, side as u32);
+                    let x = rect.x + (rect.w - side) / 2;
+                    let y = rect.y + (rect.h - side) / 2;
+                    canvas.draw_image(x, y, &image);
                 }
                 None => {
                     let colour = match hovered {
@@ -171,7 +189,7 @@ fn draw_item(
                         canvas,
                         text,
                         rect,
-                        &Label::new(&item.letter).size(LABEL_SIZE).color(colour),
+                        &Label::new(&item.letter).size(label_size).color(colour),
                     );
                 }
             }
@@ -183,14 +201,14 @@ fn draw_item(
                 false => "vol",
             };
             let label = Label::new(word)
-                .size(DATE_SIZE)
+                .size(date_size)
                 .color(palette.text_muted)
                 .family(spectre_text::FontFamily::Monospace);
             let image = text.rasterise(&label);
             let y = rect.y + (rect.h - image.height as i32) / 2;
-            canvas.draw_image(rect.x + CHIP_PADDING / 2, y, &image);
+            canvas.draw_image(rect.x + padding / 2, y, &image);
 
-            let bar = crate::layout::sound_bar(rect);
+            let bar = crate::layout::sound_bar(rect, frame.scale);
             canvas.fill_rect(bar, palette.line);
             if !muted && percent > 0 {
                 let filled = (bar.w * percent as i32 / 100).clamp(1, bar.w);
@@ -216,7 +234,7 @@ fn draw_item(
                 text,
                 rect,
                 &Label::new(&word)
-                    .size(DATE_SIZE + 1.0)
+                    .size(small_size)
                     .color(colour)
                     .family(spectre_text::FontFamily::Monospace),
             );
@@ -228,17 +246,17 @@ fn draw_item(
                     canvas,
                     text,
                     rect,
-                    (hours, LABEL_SIZE, palette.text),
-                    (minutes, LABEL_SIZE, palette.text_dim),
+                    (hours, label_size, palette.text),
+                    (minutes, label_size, palette.text_dim),
                 );
                 return;
             }
             let time = Label::new(frame.time)
-                .size(LABEL_SIZE)
+                .size(label_size)
                 .color(palette.text)
                 .family(spectre_text::FontFamily::Monospace);
             let date = Label::new(frame.date)
-                .size(DATE_SIZE)
+                .size(date_size)
                 .color(palette.text_muted)
                 .family(spectre_text::FontFamily::Monospace);
 
@@ -298,8 +316,8 @@ fn spectre_mark(canvas: &mut Canvas, rect: Rect) {
     canvas.draw_image(x, y, &image);
 }
 
-fn power_icon(canvas: &mut Canvas, rect: Rect, color: Color) {
-    let size = rect.w.min(rect.h).clamp(8, 16);
+fn power_icon(canvas: &mut Canvas, rect: Rect, color: Color, scale: i32) {
+    let size = rect.w.min(rect.h).clamp(8 * scale, 16 * scale);
     let cx = rect.x + rect.w / 2;
     let cy = rect.y + rect.h / 2;
     let radius = size / 2;
@@ -313,20 +331,21 @@ fn power_icon(canvas: &mut Canvas, rect: Rect, color: Color) {
         }
         let x = cx + (angle.cos() * radius as f32).round() as i32;
         let y = cy + (angle.sin() * radius as f32).round() as i32;
-        canvas.fill_rect(Rect::new(x, y, 1, 1), color);
+        canvas.fill_rect(Rect::new(x, y, scale, scale), color);
     }
 
-    canvas.fill_rect(Rect::new(cx, cy - radius - 1, 1, radius + 1), color);
+    canvas.fill_rect(Rect::new(cx, cy - radius - scale, scale, radius + scale), color);
 }
 
-fn plate(canvas: &mut Canvas, rect: Rect, hovered: bool, palette: &Palette) {
+fn plate(canvas: &mut Canvas, rect: Rect, hovered: bool, palette: &Palette, scale: i32) {
     if hovered {
-        canvas.fill_rect(rect.inset(2), palette.overlay);
+        canvas.fill_rect(rect.inset(2 * scale), palette.overlay);
     }
 }
 
-fn accent_underline(canvas: &mut Canvas, rect: Rect, palette: &Palette) {
-    let y = rect.bottom() - UNDERLINE;
+fn accent_underline(canvas: &mut Canvas, rect: Rect, palette: &Palette, scale: i32) {
+    let thickness = UNDERLINE * scale;
+    let y = rect.bottom() - thickness;
     let steps = rect.w.clamp(1, 24);
     for i in 0..steps {
         let start = rect.x + (rect.w * i) / steps;
@@ -335,7 +354,7 @@ fn accent_underline(canvas: &mut Canvas, rect: Rect, palette: &Palette) {
             continue;
         }
         let t = if steps == 1 { 0.5 } else { i as f32 / (steps - 1) as f32 };
-        canvas.fill_rect(Rect::new(start, y, end - start, UNDERLINE), palette.accent.sample(t));
+        canvas.fill_rect(Rect::new(start, y, end - start, thickness), palette.accent.sample(t));
     }
 }
 
@@ -365,6 +384,7 @@ mod tests {
             position: PanelPosition::Bottom,
             opacity: 1.0,
             tray: &[],
+            scale: 1,
         }
     }
 

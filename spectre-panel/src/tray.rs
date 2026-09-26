@@ -6,6 +6,7 @@ use smithay_client_toolkit::reexports::calloop::channel::Sender as LoopSender;
 use spectre_text::Image;
 
 pub const ICON_SIZE: u32 = 18;
+const LOADED_SIZE: u32 = ICON_SIZE * 2;
 
 const WATCHER_NAME: &str = "org.kde.StatusNotifierWatcher";
 const WATCHER_PATH: &str = "/StatusNotifierWatcher";
@@ -296,15 +297,15 @@ fn read_item(
     if title.is_empty() && id.is_empty() {
         return None;
     }
-    let mut icon = best_pixmap(&pixmaps, ICON_SIZE)
+    let mut icon = best_pixmap(&pixmaps, LOADED_SIZE)
         .and_then(|(width, height, bytes)| from_argb(width, height, bytes))
-        .map(|image| scaled(&image, ICON_SIZE));
+        .map(|image| scaled(&image, LOADED_SIZE));
     if icon.is_none() {
         let folder = match own_folder.is_empty() {
             true => None,
             false => Some(std::path::Path::new(own_folder.as_str())),
         };
-        icon = icons.image(&icon_name, folder, ICON_SIZE);
+        icon = icons.image(&icon_name, folder, LOADED_SIZE);
     }
 
     let shown = match title.is_empty() {

@@ -55,16 +55,27 @@ pub struct Status {
     pub tray: usize,
 }
 
-pub fn sound_bar(chip: Rect) -> Rect {
-    let inset = CHIP_PADDING / 2;
-    let left = chip.x + inset + 34;
+pub fn sound_bar(chip: Rect, scale: i32) -> Rect {
+    let inset = CHIP_PADDING * scale / 2;
+    let left = chip.x + inset + 34 * scale;
     let width = (chip.right() - inset - left).max(1);
-    let y = chip.y + (chip.h - BAR_HEIGHT) / 2;
-    Rect::new(left, y, width, BAR_HEIGHT)
+    let height = BAR_HEIGHT * scale;
+    let y = chip.y + (chip.h - height) / 2;
+    Rect::new(left, y, width, height)
 }
 
-pub fn sound_percent(chip: Rect, x: i32) -> u8 {
-    let bar = sound_bar(chip);
+pub fn scaled(items: Vec<Placed>, scale: i32) -> Vec<Placed> {
+    let mut out = Vec::new();
+    for placed in items {
+        let rect = placed.rect;
+        let bigger = Rect::new(rect.x * scale, rect.y * scale, rect.w * scale, rect.h * scale);
+        out.push(Placed { item: placed.item, rect: bigger });
+    }
+    out
+}
+
+pub fn sound_percent(chip: Rect, x: i32, scale: i32) -> u8 {
+    let bar = sound_bar(chip, scale);
     if bar.w <= 1 {
         return 0;
     }
@@ -72,8 +83,8 @@ pub fn sound_percent(chip: Rect, x: i32) -> u8 {
     (along * 100.0).round() as u8
 }
 
-pub fn on_the_sound_bar(chip: Rect, x: i32) -> bool {
-    x >= sound_bar(chip).x
+pub fn on_the_sound_bar(chip: Rect, x: i32, scale: i32) -> bool {
+    x >= sound_bar(chip, scale).x
 }
 
 pub fn layout(
@@ -309,6 +320,22 @@ mod tests {
     }
 
     #[test]
+    fn scaling_the_layout_multiplies_every_box() {
+        let items = vec![Placed { item: Item::Clock, rect: Rect::new(10, 0, 40, 32) }];
+        let bigger = scaled(items, 2);
+        assert_eq!(bigger[0].rect, Rect::new(20, 0, 80, 64));
+    }
+
+    #[test]
+    fn the_sound_bar_grows_with_the_scale() {
+        let small = sound_bar(chip(), 1);
+        let big_chip = Rect::new(1000, 0, SOUND_WIDTH * 2, 72);
+        let big = sound_bar(big_chip, 2);
+        assert_eq!(big.h, small.h * 2);
+        assert_eq!(big.x - big_chip.x, (small.x - chip().x) * 2);
+    }
+
+    #[test]
     fn tray_icons_stand_next_to_each_other_in_order() {
         let desktop = desktop(4, 0);
         let measured = Measured { clock: 60, resources: 120, battery: 40 };
@@ -330,7 +357,7 @@ mod tests {
 
     #[test]
     fn the_sound_bar_sits_inside_its_chip_with_room_for_the_word() {
-        let bar = sound_bar(chip());
+        let bar = sound_bar(chip(), 1);
         assert!(bar.x > chip().x, "the word comes first");
         assert!(bar.right() <= chip().right());
         assert!(bar.w > 20, "a bar of {} px is too small to aim at", bar.w);
@@ -338,17 +365,17 @@ mod tests {
 
     #[test]
     fn clicking_along_the_bar_picks_that_share() {
-        let bar = sound_bar(chip());
-        assert_eq!(sound_percent(chip(), bar.x), 0);
-        assert_eq!(sound_percent(chip(), bar.right()), 100);
-        assert_eq!(sound_percent(chip(), bar.x + bar.w / 2), 50);
+        let bar = sound_bar(chip(), 1);
+        assert_eq!(sound_percent(chip(), bar.x, 1), 0);
+        assert_eq!(sound_percent(chip(), bar.right(), 1), 100);
+        assert_eq!(sound_percent(chip(), bar.x + bar.w / 2, 1), 50);
     }
 
     #[test]
     fn a_click_left_of_the_bar_is_the_mute_switch() {
-        let bar = sound_bar(chip());
-        assert!(!on_the_sound_bar(chip(), chip().x + 2));
-        assert!(on_the_sound_bar(chip(), bar.x + 1));
+        let bar = sound_bar(chip(), 1);
+        assert!(!on_the_sound_bar(chip(), chip().x + 2, 1));
+        assert!(on_the_sound_bar(chip(), bar.x + 1, 1));
     }
 
     #[test]
