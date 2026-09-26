@@ -22,6 +22,7 @@ pub enum Slot {
     Dim(u8),
     Edge(u8),
     Osd(u8),
+    Share(u8),
 }
 
 #[derive(Debug, Default)]

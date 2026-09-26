@@ -74,6 +74,13 @@ impl Spectre {
                 if state.locked() {
                     return FilterResult::Forward;
                 }
+                if state.share_pick.is_some() {
+                    let pressed = event.state() == smithay::backend::input::KeyState::Pressed;
+                    if pressed && sym.raw() == keysyms::KEY_Escape {
+                        state.finish_share_pick(None);
+                    }
+                    return FilterResult::Intercept(None);
+                }
                 if state.region.is_some() {
                     let pressed = event.state() == smithay::backend::input::KeyState::Pressed;
                     if pressed && sym.raw() == keysyms::KEY_Escape {
@@ -562,6 +569,10 @@ impl Spectre {
             }
         };
         self.set_pointer_position(location);
+        if self.share_pick.is_some() {
+            self.mark_dirty();
+            return;
+        }
         if self.region.is_some() {
             self.region_pointer_moved();
             return;
@@ -612,6 +623,10 @@ impl Spectre {
         let serial = SERIAL_COUNTER.next_serial();
         let location = geometry.loc.to_f64() + event.position_transformed(geometry.size);
         self.set_pointer_position(location);
+        if self.share_pick.is_some() {
+            self.mark_dirty();
+            return;
+        }
         if self.region.is_some() {
             self.region_pointer_moved();
             return;
@@ -644,6 +659,10 @@ impl Spectre {
         let state = event.state();
         let time = event.time_msec();
 
+        if self.share_pick.is_some() {
+            self.share_pick_button(button, state);
+            return;
+        }
         if self.region.is_some() {
             self.region_button(button, state);
             return;

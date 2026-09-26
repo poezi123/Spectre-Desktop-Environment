@@ -72,6 +72,7 @@ impl Client {
                     return Err(io::Error::other(message));
                 }
                 Some(Event::ConfigChanged) => continue,
+                Some(Event::Picked { .. }) => continue,
                 None => return Ok(None),
             }
         }

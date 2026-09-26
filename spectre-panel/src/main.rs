@@ -476,6 +476,7 @@ impl Panel {
                     }
                 }
                 Ok(Event::Error { message }) => tracing::warn!(%message, "compositor reported"),
+                Ok(Event::Picked { .. }) => {}
                 Err(err) => tracing::debug!(%err, "ignoring an unreadable event"),
             }
         }

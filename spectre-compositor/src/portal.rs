@@ -5,6 +5,8 @@ const WLR_PORTAL: &str = include_str!("../../spectre-session/share/xdg-desktop-p
 
 const PORTALS_NAME: &str = "spectre-portals.conf";
 
+const FIRST_WLR_PORTAL: &str = "[screencast]\nchooser_type=none\nmax_fps=30\n";
+
 const SHARE_THE_SESSION: &str = "dbus-update-activation-environment --systemd \
     WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE; \
     systemctl --user try-restart xdg-desktop-portal.service xdg-desktop-portal-wlr.service";
@@ -30,8 +32,24 @@ fn config_home() -> Option<PathBuf> {
     Some(PathBuf::from(home).join(".config"))
 }
 
+pub fn with_full_path(text: &str, spectrectl: &Path) -> String {
+    let command = format!("chooser_cmd={} pick-screen", spectrectl.display());
+    text.replace("chooser_cmd=spectrectl pick-screen", &command)
+}
+
+fn spectrectl() -> PathBuf {
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|folder| folder.join("spectrectl")));
+    match beside {
+        Some(path) if path.exists() => path,
+        _ => PathBuf::from("spectrectl"),
+    }
+}
+
 fn write_if_missing(path: &Path, text: &str) {
-    if path.exists() {
+    let ours_from_before = std::fs::read_to_string(path).is_ok_and(|old| old == FIRST_WLR_PORTAL);
+    if path.exists() && !ours_from_before {
         return;
     }
     if let Some(parent) = path.parent() {
@@ -56,7 +74,8 @@ impl crate::state::Spectre {
             if !known {
                 write_if_missing(&home.join("xdg-desktop-portal").join(PORTALS_NAME), PORTALS);
             }
-            write_if_missing(&home.join("xdg-desktop-portal-wlr").join("config"), WLR_PORTAL);
+            let wlr = with_full_path(WLR_PORTAL, &spectrectl());
+            write_if_missing(&home.join("xdg-desktop-portal-wlr").join("config"), &wlr);
         }
         let command = format!("sh -c '{SHARE_THE_SESSION}'");
         self.spawn_pid(&command);
@@ -80,5 +99,12 @@ mod tests {
     fn screen_sharing_goes_to_the_wlr_portal() {
         assert!(PORTALS.contains("org.freedesktop.impl.portal.ScreenCast=wlr"));
         assert!(WLR_PORTAL.contains("[screencast]"));
+    }
+
+    #[test]
+    fn the_chooser_is_named_with_its_full_path() {
+        let text = with_full_path(WLR_PORTAL, Path::new("/home/leon/.local/bin/spectrectl"));
+        assert!(text.contains("chooser_cmd=/home/leon/.local/bin/spectrectl pick-screen"));
+        assert!(text.contains("chooser_type=simple"));
     }
 }

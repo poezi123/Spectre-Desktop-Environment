@@ -19,6 +19,7 @@ mod portal;
 mod region;
 mod screencopy;
 mod screenshot;
+mod share;
 mod xwayland;
 
 use std::sync::atomic::{AtomicBool, Ordering};

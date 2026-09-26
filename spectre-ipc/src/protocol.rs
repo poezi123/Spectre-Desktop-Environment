@@ -17,6 +17,7 @@ pub enum Request {
     ReloadConfig,
     ToggleLauncher,
     LockSession,
+    PickScreen,
     Quit,
 }
 
@@ -26,6 +27,7 @@ pub enum Event {
     State(Desktop),
     ConfigChanged,
     Error { message: String },
+    Picked { screen: Option<String> },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

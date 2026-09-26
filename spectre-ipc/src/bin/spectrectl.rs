@@ -18,6 +18,8 @@ COMMANDS:
     profile <NAME>        performance | balanced | spectre | custom
     animations <on|off>   Flip the animation kill switch
     reload                Re-read the configuration file
+    lock                  Lock the screen
+    pick-screen           Let the user click a screen; prints Monitor: NAME
     quit                  End the session
 ";
 
@@ -64,6 +66,19 @@ fn run(args: &[String]) -> Result<(), String> {
                     }
                     Event::ConfigChanged => println!("{{\"event\":\"config-changed\"}}"),
                     Event::Error { message } => eprintln!("compositor: {message}"),
+                    Event::Picked { .. } => {}
+                }
+            }
+            return Ok(());
+        }
+        ("pick-screen", _) => {
+            client.send(&Request::PickScreen).map_err(|e| e.to_string())?;
+            while let Some(event) = client.recv().map_err(|e| e.to_string())? {
+                if let Event::Picked { screen } = event {
+                    if let Some(name) = screen {
+                        println!("Monitor: {name}");
+                    }
+                    return Ok(());
                 }
             }
             return Ok(());

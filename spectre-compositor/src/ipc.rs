@@ -200,6 +200,7 @@ impl Spectre {
     }
 
     fn drop_ipc_peer(&mut self, id: u64) {
+        self.forget_share_pick(id);
         if let Some(ipc) = self.ipc.as_mut() {
             ipc.peers.remove(&id);
         }
@@ -261,6 +262,7 @@ impl Spectre {
             Request::ReloadConfig => {
                 self.reload_config();
             }
+            Request::PickScreen => self.start_share_pick(id),
             Request::LockSession => {
                 self.run_action(spectre_config::Action::LockSession);
             }
@@ -321,7 +323,7 @@ impl Spectre {
         }
     }
 
-    fn send_ipc(&mut self, id: u64, event: &Event) {
+    pub fn send_ipc(&mut self, id: u64, event: &Event) {
         let Ok(line) = encode_line(event) else {
             return;
         };

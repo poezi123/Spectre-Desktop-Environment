@@ -137,6 +137,9 @@ fn build_output_elements(
     let osd = osd_elements(state, output, renderer, cache, scale);
     elements.extend(osd.into_iter().map(SpectreElement::Plain));
 
+    let sharing = crate::share::share_pick_elements(state, output, renderer, cache, scale);
+    elements.extend(sharing.into_iter().map(SpectreElement::Plain));
+
     let picking = region_elements(state, cache, geometry, scale);
     elements.extend(picking.into_iter().map(SpectreElement::Plain));
 
