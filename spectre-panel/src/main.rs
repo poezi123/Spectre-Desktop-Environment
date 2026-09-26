@@ -109,6 +109,7 @@ fn main() -> anyhow::Result<()> {
         tray: None,
         menu_wish: None,
         menu: None,
+        session_menu: None,
         dumped: false,
         clock: Clock::now(),
         readout: Readout::new(),
@@ -281,9 +282,13 @@ struct MenuLevel {
     canvas: Canvas,
 }
 
+enum Source {
+    Tray { service: String, menu: String },
+    Session,
+}
+
 struct OpenMenu {
-    service: String,
-    menu: String,
+    source: Source,
     levels: Vec<MenuLevel>,
 }
 
@@ -312,6 +317,7 @@ struct Panel {
     tray: Option<std::sync::mpsc::Sender<tray::Command>>,
     menu_wish: Option<MenuWish>,
     menu: Option<OpenMenu>,
+    session_menu: Option<Vec<menu::Entry>>,
     dumped: bool,
     clock: Clock,
     readout: Readout,
@@ -498,7 +504,13 @@ impl Panel {
                     self.send(Request::ActivateWindow { id });
                 }
             }
-            Item::Session => self.send(Request::Quit),
+            Item::Session => {
+                let scale = self.bars[bar].scale.max(1);
+                let anchor = Rect::new(rect.x / scale, rect.y / scale, rect.w / scale, rect.h / scale);
+                let output = self.bars[bar].output.clone();
+                let entries = self.session_entries();
+                self.open_menu(output, anchor, serial, entries, Source::Session);
+            }
             Item::Launcher => self.send(Request::ToggleLauncher),
             Item::Resources => self.open_system_monitor(),
             Item::Sound { .. } => self.touch_the_sound(rect, x),
@@ -584,13 +596,28 @@ impl Panel {
         if wish.service != service || wish.menu != menu {
             return;
         }
-        self.close_menu();
-        let rows = menu::shown(&entries);
-        if rows.is_empty() {
+        if entries.is_empty() {
             tracing::info!(%service, "the tray icon has an empty menu");
             return;
         }
-        let Some(bar) = self.bars.iter().position(|bar| bar.output == wish.output) else {
+        let source = Source::Tray { service, menu };
+        self.open_menu(wish.output, wish.anchor, wish.serial, entries, source);
+    }
+
+    fn open_menu(
+        &mut self,
+        output: wl_output::WlOutput,
+        spot: Rect,
+        serial: u32,
+        entries: Vec<menu::Entry>,
+        source: Source,
+    ) {
+        self.close_menu();
+        let rows = menu::shown(&entries);
+        if rows.is_empty() {
+            return;
+        }
+        let Some(bar) = self.bars.iter().position(|bar| bar.output == output) else {
             return;
         };
         let Some(seat) = self.seat.clone() else {
@@ -612,7 +639,6 @@ impl Panel {
             PanelPosition::Left => (xdg_positioner::Anchor::Right, xdg_positioner::Gravity::Right),
             PanelPosition::Right => (xdg_positioner::Anchor::Left, xdg_positioner::Gravity::Left),
         };
-        let spot = wish.anchor;
         positioner.set_size(width, height);
         positioner.set_anchor_rect(spot.x, spot.y, spot.w.max(1), spot.h.max(1));
         positioner.set_anchor(anchor);
@@ -634,13 +660,12 @@ impl Panel {
             }
         };
         self.bars[bar].layer.get_popup(popup.xdg_popup());
-        popup.xdg_popup().grab(&seat, wish.serial);
+        popup.xdg_popup().grab(&seat, serial);
         popup.wl_surface().commit();
 
         let scale = self.bars[bar].scale;
         self.menu = Some(OpenMenu {
-            service,
-            menu,
+            source,
             levels: vec![MenuLevel {
                 popup,
                 rows,
@@ -782,15 +807,59 @@ impl Panel {
         let Some(open) = self.menu.as_ref() else {
             return;
         };
-        let order = tray::Command::Pick {
-            service: open.service.clone(),
-            menu: open.menu.clone(),
-            id: open.levels[level].rows[row].id,
-        };
-        if let Some(orders) = self.tray.as_ref() {
-            let _ = orders.send(order);
+        let id = open.levels[level].rows[row].id;
+        match &open.source {
+            Source::Tray { service, menu } => {
+                let order = tray::Command::Pick { service: service.clone(), menu: menu.clone(), id };
+                if let Some(orders) = self.tray.as_ref() {
+                    let _ = orders.send(order);
+                }
+            }
+            Source::Session => {
+                self.close_menu();
+                self.leave_session(id);
+                return;
+            }
         }
         self.close_menu();
+    }
+
+    fn session_entries(&mut self) -> Vec<menu::Entry> {
+        if let Some(entries) = self.session_menu.as_ref() {
+            return entries.clone();
+        }
+        let mut entries = menu::session_entries();
+        tray::add_icons(&mut entries, &mut icons::Icons::new());
+        self.session_menu = Some(entries.clone());
+        entries
+    }
+
+    fn leave_session(&mut self, id: i32) {
+        match id {
+            menu::LOCK => self.send(Request::LockSession),
+            menu::LOG_OUT => self.send(Request::Quit),
+            menu::SLEEP => {
+                self.send(Request::LockSession);
+                self.run("sleep 1; systemctl suspend");
+            }
+            menu::RESTART => self.run("systemctl reboot"),
+            menu::SHUT_DOWN => self.run("systemctl poweroff"),
+            _ => {}
+        }
+    }
+
+    fn run(&mut self, command: &str) {
+        let result = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(command)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        match result {
+            Ok(child) => self.spawned.push(child),
+            Err(err) => tracing::warn!(?err, %command, "could not run"),
+        }
     }
 
     fn step_back(&mut self) {

@@ -14,6 +14,12 @@ pub const TEXT_SIZE: f32 = 12.0;
 pub const ICON_SIZE: i32 = 16;
 pub const ICON_LOADED: u32 = 32;
 
+pub const LOCK: i32 = 1;
+pub const LOG_OUT: i32 = 2;
+pub const SLEEP: i32 = 3;
+pub const RESTART: i32 = 4;
+pub const SHUT_DOWN: i32 = 5;
+
 const ARROW: &str = "\u{203a}";
 const CHECK: &str = "\u{2713}";
 const DOT: &str = "\u{2022}";
@@ -64,6 +70,26 @@ impl Entry {
     pub fn can_be_picked(&self) -> bool {
         !self.separator && self.enabled
     }
+}
+
+pub fn session_entries() -> Vec<Entry> {
+    let choices = [
+        (LOCK, "Lock", "system-lock-screen"),
+        (LOG_OUT, "Log out", "system-log-out"),
+        (0, "", ""),
+        (SLEEP, "Sleep", "system-suspend"),
+        (RESTART, "Restart", "system-reboot"),
+        (SHUT_DOWN, "Shut down", "system-shutdown"),
+    ];
+    let mut entries = Vec::new();
+    for (id, label, icon) in choices {
+        let mut entry = Entry::new(id);
+        entry.label = label.to_owned();
+        entry.icon_name = icon.to_owned();
+        entry.separator = id == 0;
+        entries.push(entry);
+    }
+    entries
 }
 
 pub fn without_mnemonic(label: &str) -> String {

@@ -261,6 +261,9 @@ impl Spectre {
             Request::ReloadConfig => {
                 self.reload_config();
             }
+            Request::LockSession => {
+                self.run_action(spectre_config::Action::LockSession);
+            }
             Request::Quit => {
                 tracing::info!("session end requested over IPC");
                 self.stop();

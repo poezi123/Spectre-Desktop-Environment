@@ -16,6 +16,7 @@ pub enum Request {
     SetAnimations { enabled: bool },
     ReloadConfig,
     ToggleLauncher,
+    LockSession,
     Quit,
 }
 

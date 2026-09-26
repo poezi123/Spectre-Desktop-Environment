@@ -225,7 +225,7 @@ fn read_layout(proxy: &zbus::blocking::Proxy<'_>) -> Option<Vec<crate::menu::Ent
     Some(entries)
 }
 
-fn add_icons(entries: &mut [crate::menu::Entry], icons: &mut crate::icons::Icons) {
+pub fn add_icons(entries: &mut [crate::menu::Entry], icons: &mut crate::icons::Icons) {
     for entry in entries {
         if !entry.icon_data.is_empty() {
             entry.icon = crate::icons::png_from_bytes(&entry.icon_data)

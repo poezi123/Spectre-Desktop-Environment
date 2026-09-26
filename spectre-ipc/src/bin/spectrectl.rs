@@ -84,6 +84,7 @@ fn run(args: &[String]) -> Result<(), String> {
         },
         ("reload", _) => Request::ReloadConfig,
         ("quit", _) => Request::Quit,
+        ("lock", _) => Request::LockSession,
         (cmd, None) => return Err(format!("`{cmd}` needs an argument (try --help)")),
         (cmd, _) => return Err(format!("unknown command `{cmd}` (try --help)")),
     };
