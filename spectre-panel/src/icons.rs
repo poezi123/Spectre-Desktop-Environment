@@ -1,6 +1,4 @@
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
 use spectre_text::Image;
@@ -211,8 +209,12 @@ fn load_svg(path: &Path, size: u32) -> Option<Image> {
 }
 
 fn load_png(path: &Path) -> Option<Image> {
-    let file = File::open(path).ok()?;
-    let mut decoder = png::Decoder::new(BufReader::new(file));
+    let bytes = std::fs::read(path).ok()?;
+    png_from_bytes(&bytes)
+}
+
+pub fn png_from_bytes(bytes: &[u8]) -> Option<Image> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info().ok()?;
     let mut buffer = vec![0u8; reader.output_buffer_size()?];

@@ -124,7 +124,8 @@ fn tend_the_tray(
                 call(&connection, &service, &path, "ContextMenu", at);
             }
             Ok(Command::OpenMenu { service, menu }) => {
-                let entries = fetch_menu(&connection, &service, &menu).unwrap_or_default();
+                let mut entries = fetch_menu(&connection, &service, &menu).unwrap_or_default();
+                add_icons(&mut entries, &mut icons);
                 if updates.send(Update::Menu { service, menu, entries }).is_err() {
                     return;
                 }
@@ -222,6 +223,20 @@ fn read_layout(proxy: &zbus::blocking::Proxy<'_>) -> Option<Vec<crate::menu::Ent
         }
     }
     Some(entries)
+}
+
+fn add_icons(entries: &mut [crate::menu::Entry], icons: &mut crate::icons::Icons) {
+    for entry in entries {
+        if !entry.icon_data.is_empty() {
+            entry.icon = crate::icons::png_from_bytes(&entry.icon_data)
+                .map(|image| scaled(&image, crate::menu::ICON_LOADED));
+            entry.icon_data = Vec::new();
+        }
+        if entry.icon.is_none() && !entry.icon_name.is_empty() {
+            entry.icon = icons.image(&entry.icon_name, None, crate::menu::ICON_LOADED);
+        }
+        add_icons(&mut entry.children, icons);
+    }
 }
 
 fn submenu_ids(entries: &[crate::menu::Entry]) -> Vec<i32> {

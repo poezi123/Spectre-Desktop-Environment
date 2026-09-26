@@ -1,5 +1,5 @@
 use spectre_draw::{Canvas, Rect};
-use spectre_text::{Label, TextRenderer};
+use spectre_text::{Image, Label, TextRenderer};
 use spectre_theme::Theme;
 use zbus::zvariant::Value;
 
@@ -11,6 +11,8 @@ pub const ARROW_ROOM: i32 = 24;
 pub const MIN_WIDTH: i32 = 160;
 pub const MAX_WIDTH: i32 = 420;
 pub const TEXT_SIZE: f32 = 12.0;
+pub const ICON_SIZE: i32 = 16;
+pub const ICON_LOADED: u32 = 32;
 
 const ARROW: &str = "\u{203a}";
 const CHECK: &str = "\u{2713}";
@@ -33,6 +35,9 @@ pub struct Entry {
     pub mark: Mark,
     pub submenu: bool,
     pub children: Vec<Entry>,
+    pub icon_name: String,
+    pub icon_data: Vec<u8>,
+    pub icon: Option<Image>,
 }
 
 impl Entry {
@@ -46,11 +51,18 @@ impl Entry {
             mark: Mark::None,
             submenu: false,
             children: Vec::new(),
+            icon_name: String::new(),
+            icon_data: Vec::new(),
+            icon: None,
         }
     }
 
     pub fn opens_more(&self) -> bool {
         self.submenu || !self.children.is_empty()
+    }
+
+    pub fn can_be_picked(&self) -> bool {
+        !self.separator && self.enabled
     }
 }
 
@@ -104,6 +116,8 @@ pub fn entry_from(value: &Value<'_>) -> Option<Entry> {
                 ("children-display", Value::Str(kind)) => {
                     entry.submenu = kind.as_str() == "submenu";
                 }
+                ("icon-name", Value::Str(name)) => entry.icon_name = name.to_string(),
+                ("icon-data", Value::Array(bytes)) => entry.icon_data = bytes_of(bytes.inner()),
                 _ => {}
             }
         }
@@ -117,6 +131,35 @@ pub fn entry_from(value: &Value<'_>) -> Option<Entry> {
         entry.children = entries_from(children.inner());
     }
     Some(entry)
+}
+
+fn bytes_of(values: &[Value<'_>]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for value in values {
+        if let Value::U8(byte) = value {
+            bytes.push(*byte);
+        }
+    }
+    bytes
+}
+
+pub fn next_row(rows: &[Entry], from: Option<usize>, step: i32) -> Option<usize> {
+    let count = rows.len() as i32;
+    if count == 0 {
+        return None;
+    }
+    let mut at = match from {
+        Some(index) => index as i32,
+        None if step > 0 => -1,
+        None => count,
+    };
+    for _ in 0..count {
+        at = (at + step).rem_euclid(count);
+        if rows[at as usize].can_be_picked() {
+            return Some(at as usize);
+        }
+    }
+    None
 }
 
 pub fn entries_from(values: &[Value<'_>]) -> Vec<Entry> {
@@ -191,8 +234,7 @@ pub fn row_at(rows: &[Entry], width: i32, scale: i32, x: i32, y: i32) -> Option<
         if !rect.contains(x, y) {
             continue;
         }
-        let row = &rows[index];
-        if row.separator || !row.enabled {
+        if !rows[index].can_be_picked() {
             return None;
         }
         return Some(index);
@@ -242,6 +284,11 @@ pub fn draw(
             let image = text.rasterise(&Label::new(mark).size(TEXT_SIZE * scale as f32).color(color));
             let y = rect.y + (rect.h - image.height as i32) / 2;
             canvas.draw_image(rect.x + 9 * scale, y, &image);
+        } else if let Some(icon) = row.icon.as_ref() {
+            let size = ICON_SIZE * scale;
+            let image = crate::tray::scaled(icon, size as u32);
+            let y = rect.y + (rect.h - size) / 2;
+            canvas.draw_image(rect.x + 4 * scale, y, &image);
         }
 
         let label = Label::new(&row.label).size(TEXT_SIZE * scale as f32).color(color);
@@ -344,6 +391,29 @@ mod tests {
         let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
         assert_eq!(labels, vec!["A", "", "B"]);
         assert!(rows[1].separator);
+    }
+
+    #[test]
+    fn the_icon_of_an_entry_is_read() {
+        let bytes = Value::Array(Array::from(vec![1u8, 2, 3]));
+        let named = node(1, &[("icon-name", Value::from("edit-copy")), ("icon-data", bytes)], Vec::new());
+        let entry = entry_from(&named).unwrap();
+        assert_eq!(entry.icon_name, "edit-copy");
+        assert_eq!(entry.icon_data, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn the_keys_step_over_what_cannot_be_picked() {
+        let mut off = row(3, "Off");
+        off.enabled = false;
+        let rows = vec![row(1, "A"), separator(2), off, row(4, "B")];
+        assert_eq!(next_row(&rows, None, 1), Some(0));
+        assert_eq!(next_row(&rows, None, -1), Some(3));
+        assert_eq!(next_row(&rows, Some(0), 1), Some(3));
+        assert_eq!(next_row(&rows, Some(3), 1), Some(0));
+        assert_eq!(next_row(&rows, Some(0), -1), Some(3));
+        assert_eq!(next_row(&[separator(1)], None, 1), None);
+        assert_eq!(next_row(&[], None, 1), None);
     }
 
     #[test]

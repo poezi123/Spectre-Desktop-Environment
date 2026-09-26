@@ -21,6 +21,9 @@ use smithay_client_toolkit::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay_client_toolkit::reexports::calloop::{EventLoop, Interest, Mode, PostAction};
 use smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource;
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
+use smithay_client_toolkit::seat::keyboard::{
+    KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers,
+};
 use smithay_client_toolkit::seat::pointer::{PointerEvent, PointerEventKind, PointerHandler};
 use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
 use smithay_client_toolkit::shell::wlr_layer::{
@@ -39,7 +42,7 @@ use spectre_config::{Config, PanelPosition};
 use spectre_ipc::{Client, Desktop, Event, Request};
 use spectre_text::{Label, TextRenderer};
 use wayland_client::globals::registry_queue_init;
-use wayland_client::protocol::{wl_output, wl_pointer, wl_seat, wl_shm, wl_surface};
+use wayland_client::protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface};
 use wayland_client::{Connection, QueueHandle};
 
 use spectre_draw::{Canvas, Rect};
@@ -95,6 +98,7 @@ fn main() -> anyhow::Result<()> {
         pool,
         bars: Vec::new(),
         pointer: None,
+        keyboard: None,
         seat: None,
         exit: false,
         text: TextRenderer::new(),
@@ -295,6 +299,7 @@ struct Panel {
     pool: SlotPool,
     bars: Vec<Bar>,
     pointer: Option<wl_pointer::WlPointer>,
+    keyboard: Option<wl_keyboard::WlKeyboard>,
     seat: Option<wl_seat::WlSeat>,
     exit: bool,
 
@@ -764,19 +769,79 @@ impl Panel {
                 let Some(row) = row else {
                     return;
                 };
-                let entry = &current.rows[row];
-                if entry.opens_more() {
+                if current.rows[row].opens_more() {
                     return;
                 }
-                let order = tray::Command::Pick {
-                    service: open.service.clone(),
-                    menu: open.menu.clone(),
-                    id: entry.id,
+                self.pick(level, row);
+            }
+            _ => {}
+        }
+    }
+
+    fn pick(&mut self, level: usize, row: usize) {
+        let Some(open) = self.menu.as_ref() else {
+            return;
+        };
+        let order = tray::Command::Pick {
+            service: open.service.clone(),
+            menu: open.menu.clone(),
+            id: open.levels[level].rows[row].id,
+        };
+        if let Some(orders) = self.tray.as_ref() {
+            let _ = orders.send(order);
+        }
+        self.close_menu();
+    }
+
+    fn step_back(&mut self) {
+        let Some(open) = self.menu.as_mut() else {
+            return;
+        };
+        if open.levels.len() <= 1 {
+            self.close_menu();
+            return;
+        }
+        open.levels.pop();
+        let last = open.levels.len() - 1;
+        open.levels[last].opened_row = None;
+    }
+
+    fn go_into(&mut self, level: usize, row: usize) {
+        self.open_submenu(level, row);
+        let Some(open) = self.menu.as_mut() else {
+            return;
+        };
+        let Some(child) = open.levels.get_mut(level + 1) else {
+            return;
+        };
+        child.hovered = menu::next_row(&child.rows, None, 1);
+        self.draw_menu(level + 1);
+    }
+
+    fn menu_key(&mut self, key: Keysym) {
+        let Some(open) = self.menu.as_mut() else {
+            return;
+        };
+        let level = open.levels.len() - 1;
+        let current = &mut open.levels[level];
+        let hovered = current.hovered;
+        match key {
+            Keysym::Escape => self.step_back(),
+            Keysym::Left if level > 0 => self.step_back(),
+            Keysym::Down | Keysym::Up => {
+                let step = if key == Keysym::Down { 1 } else { -1 };
+                current.hovered = menu::next_row(&current.rows, hovered, step);
+                self.draw_menu(level);
+            }
+            Keysym::Right | Keysym::Return | Keysym::KP_Enter | Keysym::space => {
+                let Some(row) = hovered else {
+                    return;
                 };
-                if let Some(orders) = self.tray.as_ref() {
-                    let _ = orders.send(order);
+                if current.rows[row].opens_more() {
+                    self.go_into(level, row);
+                } else if key != Keysym::Right {
+                    self.pick(level, row);
                 }
-                self.close_menu();
             }
             _ => {}
         }
@@ -1075,6 +1140,74 @@ impl WindowHandler for Panel {
     }
 }
 
+impl KeyboardHandler for Panel {
+    fn enter(
+        &mut self,
+        _c: &Connection,
+        _q: &QueueHandle<Self>,
+        _k: &wl_keyboard::WlKeyboard,
+        _s: &wl_surface::WlSurface,
+        _serial: u32,
+        _raw: &[u32],
+        _keysyms: &[Keysym],
+    ) {
+    }
+
+    fn leave(
+        &mut self,
+        _c: &Connection,
+        _q: &QueueHandle<Self>,
+        _k: &wl_keyboard::WlKeyboard,
+        _s: &wl_surface::WlSurface,
+        _serial: u32,
+    ) {
+    }
+
+    fn press_key(
+        &mut self,
+        _c: &Connection,
+        _q: &QueueHandle<Self>,
+        _k: &wl_keyboard::WlKeyboard,
+        _serial: u32,
+        event: KeyEvent,
+    ) {
+        self.menu_key(event.keysym);
+    }
+
+    fn release_key(
+        &mut self,
+        _c: &Connection,
+        _q: &QueueHandle<Self>,
+        _k: &wl_keyboard::WlKeyboard,
+        _serial: u32,
+        _event: KeyEvent,
+    ) {
+    }
+
+    fn repeat_key(
+        &mut self,
+        _c: &Connection,
+        _q: &QueueHandle<Self>,
+        _k: &wl_keyboard::WlKeyboard,
+        _serial: u32,
+        event: KeyEvent,
+    ) {
+        self.menu_key(event.keysym);
+    }
+
+    fn update_modifiers(
+        &mut self,
+        _c: &Connection,
+        _q: &QueueHandle<Self>,
+        _k: &wl_keyboard::WlKeyboard,
+        _serial: u32,
+        _modifiers: Modifiers,
+        _raw: RawModifiers,
+        _layout: u32,
+    ) {
+    }
+}
+
 impl OutputHandler for Panel {
     fn output_state(&mut self) -> &mut OutputState {
         &mut self.output_state
@@ -1127,9 +1260,15 @@ impl SeatHandler for Panel {
             match self.seat_state.get_pointer(qh, &seat) {
                 Ok(pointer) => {
                     self.pointer = Some(pointer);
-                    self.seat = Some(seat);
+                    self.seat = Some(seat.clone());
                 }
                 Err(err) => tracing::warn!(?err, "no pointer for the panel"),
+            }
+        }
+        if capability == Capability::Keyboard && self.keyboard.is_none() {
+            match self.seat_state.get_keyboard(qh, &seat, None) {
+                Ok(keyboard) => self.keyboard = Some(keyboard),
+                Err(err) => tracing::warn!(?err, "no keyboard for the tray menus"),
             }
         }
     }
@@ -1148,6 +1287,11 @@ impl SeatHandler for Panel {
             for bar in &mut self.bars {
                 bar.pointer_position = None;
                 bar.dirty = true;
+            }
+        }
+        if capability == Capability::Keyboard {
+            if let Some(keyboard) = self.keyboard.take() {
+                keyboard.release();
             }
         }
     }
