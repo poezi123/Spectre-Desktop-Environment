@@ -11,6 +11,7 @@ pub enum Field {
     Resolution,
     OutputScale,
     ScreenPlace,
+    ScreenOn,
     Profile,
     Wallpaper,
     WallpaperMode,
@@ -326,6 +327,7 @@ impl Settings {
         rows.push(self.row(Field::OutputScale, "Scale", "Logical pixels per device pixel"));
         if several {
             rows.push(self.row(Field::ScreenPlace, "Position", "Place in the row, from the left"));
+            rows.push(self.row(Field::ScreenOn, "Turned on", "Off leaves the screen dark"));
         }
         rows
     }
@@ -351,6 +353,13 @@ impl Settings {
                     places.push(place_label(index, self.screens.len()));
                 }
                 choice(places, self.place_index())
+            }
+            Field::ScreenOn => {
+                let on = match self.chosen_name() {
+                    Some(name) => cfg.display.is_on(&name),
+                    None => true,
+                };
+                Control::Toggle(on)
             }
             Field::Resolution => choice(self.resolutions.clone(), self.resolution_index()),
             Field::OutputScale => Control::Slider {
@@ -518,6 +527,22 @@ impl Settings {
                 let place = wrap(self.screens.len(), self.place_index(), delta);
                 let names = self.screen_names();
                 self.config.display.move_screen(&names, &name, place);
+            }
+            Field::ScreenOn => {
+                let Some(name) = self.chosen_name() else {
+                    return false;
+                };
+                let turning_on = !self.config.display.is_on(&name);
+                let mut others_on = 0;
+                for other in self.screen_names() {
+                    if other != name && self.config.display.is_on(&other) {
+                        others_on += 1;
+                    }
+                }
+                if !turning_on && others_on == 0 {
+                    return false;
+                }
+                self.config.display.screen_mut(&name).on = Some(turning_on);
             }
             Field::Resolution => {
                 let index = wrap(self.resolutions.len(), self.resolution_index(), delta);
@@ -864,6 +889,9 @@ fn cycle<T>(options: &[T], index: usize, delta: i32) -> usize {
 }
 
 fn screen_label(screen: &spectre_ipc::Output) -> String {
+    if !screen.on {
+        return format!("{} (off)", screen.name);
+    }
     match screen.current {
         Some(mode) => format!("{} ({}x{})", screen.name, mode.width, mode.height),
         None => screen.name.clone(),
@@ -915,7 +943,7 @@ mod tests {
 
     fn screen(name: &str, modes: Vec<spectre_ipc::Mode>) -> spectre_ipc::Output {
         let current = modes.first().copied();
-        spectre_ipc::Output { name: name.to_owned(), modes, current, scale: 1.0 }
+        spectre_ipc::Output { name: name.to_owned(), modes, current, scale: 1.0, on: true }
     }
 
     fn two_screens() -> Settings {
@@ -945,7 +973,13 @@ mod tests {
         let display = &s.sections()[0];
         assert_eq!(
             fields(display),
-            vec![Field::ScreenChoice, Field::Resolution, Field::OutputScale, Field::ScreenPlace]
+            vec![
+                Field::ScreenChoice,
+                Field::Resolution,
+                Field::OutputScale,
+                Field::ScreenPlace,
+                Field::ScreenOn
+            ]
         );
         assert!(s.resolutions.contains(&String::from("2560x1440@144")));
     }
@@ -965,6 +999,27 @@ mod tests {
         assert_eq!(display.resolution_for("HDMI-A-1"), "1280x720@60");
         assert_eq!(display.scale_for("HDMI-A-1"), 1.0);
         assert_eq!(display.resolution, "auto", "the default for other screens stays");
+    }
+
+    #[test]
+    fn a_screen_can_be_turned_off_but_never_the_last_one() {
+        let mut s = two_screens();
+        assert!(s.step(Field::ScreenOn, 1));
+        assert!(!s.config.display.is_on("DP-1"));
+        s.step(Field::ScreenChoice, 1);
+        assert!(!s.step(Field::ScreenOn, 1), "the last screen that is on stays on");
+        assert!(s.config.display.is_on("HDMI-A-1"));
+        s.step(Field::ScreenChoice, 1);
+        assert!(s.step(Field::ScreenOn, 1));
+        assert!(s.config.display.is_on("DP-1"));
+    }
+
+    #[test]
+    fn a_screen_that_is_off_says_so_in_the_list() {
+        let mut off = screen("HDMI-A-1", vec![mode(1280, 720, 60)]);
+        off.on = false;
+        off.current = None;
+        assert_eq!(screen_label(&off), "HDMI-A-1 (off)");
     }
 
     #[test]

@@ -25,6 +25,8 @@ pub struct Screen {
     pub scale: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub place: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub on: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +75,23 @@ impl Display {
             Some(scale) => drivable_scale(scale),
             None => self.output_scale(),
         }
+    }
+
+    pub fn is_on(&self, name: &str) -> bool {
+        self.screen(name).and_then(|screen| screen.on).unwrap_or(true)
+    }
+
+    pub fn screens_to_drive(&self, names: &[String]) -> Vec<String> {
+        let mut wanted = Vec::new();
+        for name in names {
+            if self.is_on(name) {
+                wanted.push(name.clone());
+            }
+        }
+        if wanted.is_empty() {
+            return names.to_vec();
+        }
+        wanted
     }
 
     pub fn place_of(&self, name: &str) -> Option<u32> {
@@ -215,6 +234,18 @@ mod tests {
         display.move_screen(&all, "HDMI-A-1", 9);
         assert_eq!(display.left_to_right(&all), names(&["DP-1", "DP-2", "HDMI-A-1"]));
         assert_eq!(display.place_of("HDMI-A-1"), Some(3));
+    }
+
+    #[test]
+    fn a_screen_that_is_off_is_not_driven_unless_every_screen_is_off() {
+        let mut display = Display::default();
+        let all = names(&["DP-1", "HDMI-A-1"]);
+        assert_eq!(display.screens_to_drive(&all), all);
+        display.screen_mut("HDMI-A-1").on = Some(false);
+        assert!(!display.is_on("HDMI-A-1"));
+        assert_eq!(display.screens_to_drive(&all), names(&["DP-1"]));
+        display.screen_mut("DP-1").on = Some(false);
+        assert_eq!(display.screens_to_drive(&all), all, "never a black session");
     }
 
     #[test]

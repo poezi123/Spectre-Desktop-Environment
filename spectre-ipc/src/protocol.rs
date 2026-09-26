@@ -48,6 +48,12 @@ pub struct Output {
     pub modes: Vec<Mode>,
     pub current: Option<Mode>,
     pub scale: f64,
+    #[serde(default = "turned_on")]
+    pub on: bool,
+}
+
+fn turned_on() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

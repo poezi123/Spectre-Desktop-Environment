@@ -195,19 +195,66 @@ fn scan_connectors(state: &mut Spectre, shared: &Shared) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn connect_new_screens(state: &mut Spectre, shared: &Shared) -> anyhow::Result<usize> {
-    let mut udev = shared.borrow_mut();
-    let resources = udev.drm.resource_handles()?;
+fn connector_name(connector: &connector::Info) -> String {
+    format!("{}-{}", connector.interface().as_str(), connector.interface_id())
+}
 
-    let connectors: Vec<connector::Info> = resources
+fn connected_screens(udev: &Udev) -> Vec<connector::Info> {
+    let Ok(resources) = udev.drm.resource_handles() else {
+        return Vec::new();
+    };
+    resources
         .connectors()
         .iter()
         .filter_map(|handle| udev.drm.get_connector(*handle, true).ok())
         .filter(|info| info.state() == connector::State::Connected)
-        .collect();
+        .collect()
+}
+
+fn screens_to_drive(state: &Spectre, connectors: &[connector::Info]) -> Vec<String> {
+    let names: Vec<String> = connectors.iter().map(connector_name).collect();
+    state.config.display.screens_to_drive(&names)
+}
+
+fn remember_screens_off(state: &mut Spectre, connectors: &[connector::Info], wanted: &[String]) {
+    let mut off = Vec::new();
+    for connector in connectors {
+        let name = connector_name(connector);
+        if wanted.contains(&name) {
+            continue;
+        }
+        let mut modes = Vec::new();
+        for mode in connector.modes() {
+            let (width, height) = mode.size();
+            let offered = spectre_ipc::Mode {
+                width: width as i32,
+                height: height as i32,
+                refresh: mode.vrefresh(),
+            };
+            if !modes.contains(&offered) {
+                modes.push(offered);
+            }
+        }
+        off.push(spectre_ipc::Output { name, modes, current: None, scale: 1.0, on: false });
+    }
+    if off != state.screens_off {
+        state.screens_off = off;
+        state.mark_dirty();
+    }
+}
+
+fn connect_new_screens(state: &mut Spectre, shared: &Shared) -> anyhow::Result<usize> {
+    let mut udev = shared.borrow_mut();
+    let resources = udev.drm.resource_handles()?;
+    let connectors = connected_screens(&udev);
+    let wanted = screens_to_drive(state, &connectors);
+    remember_screens_off(state, &connectors, &wanted);
 
     let mut added = 0;
     for connector in connectors {
+        if !wanted.contains(&connector_name(&connector)) {
+            continue;
+        }
         let driven = udev.surfaces.values().any(|surface| surface.connector == connector.handle());
         if driven {
             continue;
@@ -243,18 +290,41 @@ fn forget_gone_screens(state: &mut Spectre, shared: &Shared) -> usize {
         return 0;
     }
     for crtc in &gone {
-        let Some(surface) = udev.surfaces.remove(crtc) else {
-            continue;
-        };
-        tracing::info!(output = %surface.output.name(), "screen unplugged");
-        state.workspaces.unmap_output(&surface.output);
-        state.display_handle.remove_global::<Spectre>(surface.global.clone());
+        drop_screen(state, &mut udev, *crtc, "screen unplugged");
     }
     gone.len()
 }
 
+fn turn_off_unwanted_screens(state: &mut Spectre, shared: &Shared) -> usize {
+    let mut udev = shared.borrow_mut();
+    let connectors = connected_screens(&udev);
+    let wanted = screens_to_drive(state, &connectors);
+    let mut unwanted = Vec::new();
+    for (crtc, surface) in udev.surfaces.iter() {
+        if !wanted.contains(&surface.output.name()) {
+            unwanted.push(*crtc);
+        }
+    }
+    if unwanted.len() == udev.surfaces.len() {
+        return 0;
+    }
+    for crtc in &unwanted {
+        drop_screen(state, &mut udev, *crtc, "screen turned off");
+    }
+    unwanted.len()
+}
+
+fn drop_screen(state: &mut Spectre, udev: &mut Udev, crtc: crtc::Handle, why: &str) {
+    let Some(surface) = udev.surfaces.remove(&crtc) else {
+        return;
+    };
+    tracing::info!(output = %surface.output.name(), "{why}");
+    state.workspaces.unmap_output(&surface.output);
+    state.display_handle.remove_global::<Spectre>(surface.global.clone());
+}
+
 fn look_at_screens_again(state: &mut Spectre, shared: &Shared) {
-    let removed = forget_gone_screens(state, shared);
+    let removed = forget_gone_screens(state, shared) + turn_off_unwanted_screens(state, shared);
     let added = match connect_new_screens(state, shared) {
         Ok(count) => count,
         Err(err) => {
@@ -328,7 +398,7 @@ fn drive_connector(
     crtc: crtc::Handle,
     x: i32,
 ) -> anyhow::Result<()> {
-    let name = format!("{}-{}", connector.interface().as_str(), connector.interface_id());
+    let name = connector_name(connector);
     let Some(mode) = pick_mode(connector.modes(), &state.config.display, &name) else {
         anyhow::bail!("the screen reports no modes");
     };
@@ -534,6 +604,10 @@ fn apply_display(state: &mut Spectre, shared: &Shared) {
         smithay::desktop::layer_map_for_output(&output).arrange();
         state.reflow_output(&output);
         state.refresh_wallpaper(w, h);
+    }
+    turn_off_unwanted_screens(state, shared);
+    if let Err(err) = connect_new_screens(state, shared) {
+        tracing::warn!(?err, "could not turn screens on");
     }
     line_up_screens(state, shared);
 }

@@ -435,8 +435,10 @@ impl Spectre {
                     modes,
                     current: output.current_mode().map(to_mode),
                     scale: output.current_scale().fractional_scale(),
+                    on: true,
                 }
             })
+            .chain(self.screens_off.iter().cloned())
             .collect()
     }
 
