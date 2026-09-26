@@ -57,9 +57,7 @@ fn main() -> anyhow::Result<()> {
     if let Some(client) = ipc.as_mut() {
         match client.request_state() {
             Ok(Some(desktop)) => {
-                if let Some(output) = desktop.outputs.first() {
-                    settings.set_modes(&output.modes);
-                }
+                settings.set_screens(&desktop.outputs);
             }
             Ok(None) => {}
             Err(err) => tracing::warn!(?err, "could not read the display's modes"),

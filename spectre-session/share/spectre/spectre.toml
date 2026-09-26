@@ -44,6 +44,14 @@ rgb-glow = 0.45
 resolution = "auto"
 scale = 1.0
 
+# One block per screen overrides the lines above for that screen alone.
+# place counts from the left. The names are in the settings, under Display.
+# [[display.screens]]
+# name = "HDMI-A-1"
+# resolution = "1920x1080@60"
+# scale = 1.25
+# place = 1
+
 # The desktop background. Leave the wallpaper out for the Spectre black.
 # mode: fill | fit | stretch | center
 [desktop]

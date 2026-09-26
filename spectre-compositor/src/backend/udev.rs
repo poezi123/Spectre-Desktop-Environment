@@ -268,34 +268,40 @@ fn look_at_screens_again(state: &mut Spectre, shared: &Shared) {
 }
 
 fn line_up_screens(state: &mut Spectre, shared: &Shared) {
-    let mut ordered: Vec<(String, Output, i32)> = {
+    let outputs: Vec<Output> = {
         let udev = shared.borrow();
-        udev.surfaces
-            .values()
-            .map(|surface| {
-                let width = surface.output.current_mode().map(|mode| mode.size.w).unwrap_or(0);
-                (surface.output.name(), surface.output.clone(), width)
-            })
-            .collect()
+        udev.surfaces.values().map(|surface| surface.output.clone()).collect()
     };
-    ordered.sort_by(|a, b| a.0.cmp(&b.0));
+    let names: Vec<String> = outputs.iter().map(|output| output.name()).collect();
+    let ordered = state.config.display.left_to_right(&names);
     let mut x = 0;
-    for (_, output, width) in ordered {
+    for name in ordered {
+        let Some(output) = outputs.iter().find(|output| output.name() == name) else {
+            continue;
+        };
         output.change_current_state(None, None, None, Some((x, 0).into()));
-        state.workspaces.map_output(&output, (x, 0).into());
-        smithay::desktop::layer_map_for_output(&output).arrange();
-        state.reflow_output(&output);
-        x += width;
+        state.workspaces.map_output(output, (x, 0).into());
+        smithay::desktop::layer_map_for_output(output).arrange();
+        state.reflow_output(output);
+        x += logical_width(output);
     }
     state.mark_dirty();
+}
+
+fn logical_width(output: &Output) -> i32 {
+    let pixels = output.current_mode().map(|mode| mode.size.w).unwrap_or(0);
+    let scale = output.current_scale().fractional_scale();
+    if scale <= 0.0 {
+        return pixels;
+    }
+    (pixels as f64 / scale).round() as i32
 }
 
 fn right_edge(udev: &Udev) -> i32 {
     let mut edge = 0;
     for surface in udev.surfaces.values() {
         let x = surface.output.current_location().x;
-        let width = surface.output.current_mode().map(|mode| mode.size.w).unwrap_or(0);
-        edge = edge.max(x + width);
+        edge = edge.max(x + logical_width(&surface.output));
     }
     edge
 }
@@ -307,11 +313,10 @@ fn drive_connector(
     crtc: crtc::Handle,
     x: i32,
 ) -> anyhow::Result<()> {
-    let Some(mode) = pick_mode(connector.modes(), &state.config.display) else {
+    let name = format!("{}-{}", connector.interface().as_str(), connector.interface_id());
+    let Some(mode) = pick_mode(connector.modes(), &state.config.display, &name) else {
         anyhow::bail!("the screen reports no modes");
     };
-
-    let name = format!("{}-{}", connector.interface().as_str(), connector.interface_id());
     let (w, h) = mode.size();
     let output_mode = OutputMode {
         size: (w as i32, h as i32).into(),
@@ -331,7 +336,7 @@ fn drive_connector(
     output.change_current_state(
         Some(output_mode),
         None,
-        Some(smithay::output::Scale::Fractional(state.config.display.output_scale())),
+        Some(smithay::output::Scale::Fractional(state.config.display.scale_for(&name))),
         Some((x, 0).into()),
     );
     output.set_preferred(output_mode);
@@ -462,26 +467,26 @@ fn init_input(
 }
 
 fn apply_display(state: &mut Spectre, shared: &Shared) {
-    let scale = state.config.display.output_scale();
-    let wanted: Vec<(crtc::Handle, Option<DrmMode>)> = {
+    let wanted: Vec<(crtc::Handle, Option<DrmMode>, f64)> = {
         let udev = shared.borrow();
-        udev.surfaces
-            .iter()
-            .map(|(crtc, surface)| {
-                let modes = udev
-                    .drm
-                    .get_connector(surface.connector, true)
-                    .map(|info| info.modes().to_vec())
-                    .unwrap_or_default();
-                (*crtc, pick_mode(&modes, &state.config.display))
-            })
-            .collect()
+        let mut wanted = Vec::new();
+        for (crtc, surface) in udev.surfaces.iter() {
+            let modes = udev
+                .drm
+                .get_connector(surface.connector, true)
+                .map(|info| info.modes().to_vec())
+                .unwrap_or_default();
+            let name = surface.output.name();
+            let mode = pick_mode(&modes, &state.config.display, &name);
+            wanted.push((*crtc, mode, state.config.display.scale_for(&name)));
+        }
+        wanted
     };
 
     let mut outputs = Vec::new();
     {
         let mut udev = shared.borrow_mut();
-        for (crtc, mode) in wanted {
+        for (crtc, mode, scale) in wanted {
             let Some(mode) = mode else { continue };
             let Some(surface) = udev.surfaces.get_mut(&crtc) else { continue };
 
@@ -515,11 +520,11 @@ fn apply_display(state: &mut Spectre, shared: &Shared) {
         state.reflow_output(&output);
         state.refresh_wallpaper(w, h);
     }
-    state.mark_dirty();
+    line_up_screens(state, shared);
 }
 
-fn pick_mode(modes: &[DrmMode], display: &spectre_config::Display) -> Option<DrmMode> {
-    if let Some(wanted) = display.wanted_mode() {
+fn pick_mode(modes: &[DrmMode], display: &spectre_config::Display, name: &str) -> Option<DrmMode> {
+    if let Some(wanted) = display.mode_for(name) {
         let matching: Vec<&DrmMode> = modes
             .iter()
             .filter(|m| {
@@ -534,9 +539,10 @@ fn pick_mode(modes: &[DrmMode], display: &spectre_config::Display) -> Option<Drm
         if let Some(mode) = chosen {
             return Some(**mode);
         }
-        let resolution = display.resolution.clone();
+        let resolution = display.resolution_for(name);
         tracing::warn!(
             %resolution,
+            screen = %name,
             "the configured resolution is not offered by this display; using the preferred one"
         );
     }

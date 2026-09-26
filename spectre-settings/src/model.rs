@@ -7,8 +7,10 @@ use spectre_theme::PatternKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {
+    ScreenChoice,
     Resolution,
     OutputScale,
+    ScreenPlace,
     Profile,
     Wallpaper,
     WallpaperMode,
@@ -80,6 +82,8 @@ pub struct Settings {
     pub config: Config,
     pub wallpapers: Vec<Option<PathBuf>>,
     pub resolutions: Vec<String>,
+    pub screens: Vec<spectre_ipc::Output>,
+    pub chosen: usize,
 }
 
 impl Settings {
@@ -91,7 +95,13 @@ impl Settings {
                 wallpapers.push(Some(current));
             }
         }
-        Self { config, wallpapers, resolutions: vec![AUTO.to_owned()] }
+        Self {
+            config,
+            wallpapers,
+            resolutions: vec![AUTO.to_owned()],
+            screens: Vec::new(),
+            chosen: 0,
+        }
     }
 
     pub fn slider_range(&self, field: Field) -> Option<(f32, f32)> {
@@ -129,9 +139,7 @@ impl Settings {
         let pixels = |v: f32| v.round().clamp(0.0, u32::MAX as f32) as u32;
 
         match field {
-            Field::OutputScale => {
-                self.config.display.scale = ((scaled as f64) * 100.0).round() / 100.0
-            }
+            Field::OutputScale => self.set_scale(((scaled as f64) * 100.0).round() / 100.0),
             Field::CornerRadius => self.config.theme.metrics.corner_radius = pixels(scaled),
             Field::TitlebarHeight => self.config.theme.metrics.titlebar_height = pixels(scaled),
             Field::BorderWidth => self.config.theme.metrics.border_width = pixels(scaled),
@@ -159,10 +167,69 @@ impl Settings {
         before != self.config
     }
 
+    pub fn set_screens(&mut self, screens: &[spectre_ipc::Output]) {
+        self.screens = screens.to_vec();
+        if self.chosen >= self.screens.len() {
+            self.chosen = 0;
+        }
+        let modes = match self.screens.get(self.chosen) {
+            Some(screen) => screen.modes.clone(),
+            None => Vec::new(),
+        };
+        self.set_modes(&modes);
+    }
+
+    fn chosen_name(&self) -> Option<String> {
+        if self.screens.len() < 2 {
+            return None;
+        }
+        self.screens.get(self.chosen).map(|screen| screen.name.clone())
+    }
+
+    fn screen_names(&self) -> Vec<String> {
+        self.screens.iter().map(|screen| screen.name.clone()).collect()
+    }
+
+    fn current_resolution(&self) -> String {
+        match self.chosen_name() {
+            Some(name) => self.config.display.resolution_for(&name),
+            None => self.config.display.resolution.clone(),
+        }
+    }
+
+    fn set_resolution(&mut self, resolution: String) {
+        match self.chosen_name() {
+            Some(name) => self.config.display.screen_mut(&name).resolution = Some(resolution),
+            None => self.config.display.resolution = resolution,
+        }
+    }
+
+    fn current_scale(&self) -> f64 {
+        match self.chosen_name() {
+            Some(name) => self.config.display.scale_for(&name),
+            None => self.config.display.output_scale(),
+        }
+    }
+
+    fn set_scale(&mut self, scale: f64) {
+        match self.chosen_name() {
+            Some(name) => self.config.display.screen_mut(&name).scale = Some(scale),
+            None => self.config.display.scale = scale,
+        }
+    }
+
+    fn place_index(&self) -> usize {
+        let Some(name) = self.chosen_name() else {
+            return 0;
+        };
+        let ordered = self.config.display.left_to_right(&self.screen_names());
+        ordered.iter().position(|other| *other == name).unwrap_or(0)
+    }
+
     pub fn set_modes(&mut self, modes: &[spectre_ipc::Mode]) {
         let mut list = vec![AUTO.to_owned()];
         list.extend(modes.iter().map(|m| m.label()));
-        let current = self.config.display.resolution.clone();
+        let current = self.current_resolution();
         if !current.eq_ignore_ascii_case(AUTO) && !list.contains(&current) {
             list.push(current);
         }
@@ -171,13 +238,7 @@ impl Settings {
 
     pub fn sections(&self) -> Vec<Section> {
         vec![
-            Section {
-                title: "Display",
-                rows: vec![
-                    self.row(Field::Resolution, "Resolution", "Mode the output is driven at"),
-                    self.row(Field::OutputScale, "Scale", "Logical pixels per device pixel"),
-                ],
-            },
+            Section { title: "Display", rows: self.display_rows() },
             Section {
                 title: "Appearance",
                 rows: vec![
@@ -255,6 +316,20 @@ impl Settings {
         ]
     }
 
+    fn display_rows(&self) -> Vec<Row> {
+        let several = self.screens.len() > 1;
+        let mut rows = Vec::new();
+        if several {
+            rows.push(self.row(Field::ScreenChoice, "Screen", "Which screen the rows below change"));
+        }
+        rows.push(self.row(Field::Resolution, "Resolution", "Mode the output is driven at"));
+        rows.push(self.row(Field::OutputScale, "Scale", "Logical pixels per device pixel"));
+        if several {
+            rows.push(self.row(Field::ScreenPlace, "Position", "Place in the row, from the left"));
+        }
+        rows
+    }
+
     fn row(&self, field: Field, label: &'static str, help: &'static str) -> Row {
         Row { field, label, help, control: self.control(field) }
     }
@@ -263,10 +338,24 @@ impl Settings {
         let cfg = &self.config;
         let pattern = &cfg.theme.window_pattern;
         match field {
+            Field::ScreenChoice => {
+                let mut names = Vec::new();
+                for screen in &self.screens {
+                    names.push(screen_label(screen));
+                }
+                choice(names, self.chosen)
+            }
+            Field::ScreenPlace => {
+                let mut places = Vec::new();
+                for index in 0..self.screens.len() {
+                    places.push(place_label(index, self.screens.len()));
+                }
+                choice(places, self.place_index())
+            }
             Field::Resolution => choice(self.resolutions.clone(), self.resolution_index()),
             Field::OutputScale => Control::Slider {
-                value: ((cfg.display.output_scale() - MIN_SCALE) / (MAX_SCALE - MIN_SCALE)) as f32,
-                label: format!("{:.2}x", cfg.display.output_scale()),
+                value: ((self.current_scale() - MIN_SCALE) / (MAX_SCALE - MIN_SCALE)) as f32,
+                label: format!("{:.2}x", self.current_scale()),
             },
             Field::Profile => choice(
                 Profile::ALL.iter().map(|p| p.label().to_owned()).collect(),
@@ -376,9 +465,10 @@ impl Settings {
     }
 
     fn resolution_index(&self) -> usize {
+        let current = self.current_resolution();
         self.resolutions
             .iter()
-            .position(|r| r.eq_ignore_ascii_case(&self.config.display.resolution))
+            .position(|r| r.eq_ignore_ascii_case(&current))
             .unwrap_or(0)
     }
 
@@ -416,14 +506,26 @@ impl Settings {
     pub fn step(&mut self, field: Field, delta: i32) -> bool {
         let before = self.config.clone();
         match field {
+            Field::ScreenChoice => {
+                self.chosen = wrap(self.screens.len(), self.chosen, delta);
+                let screens = self.screens.clone();
+                self.set_screens(&screens);
+            }
+            Field::ScreenPlace => {
+                let Some(name) = self.chosen_name() else {
+                    return false;
+                };
+                let place = wrap(self.screens.len(), self.place_index(), delta);
+                let names = self.screen_names();
+                self.config.display.move_screen(&names, &name, place);
+            }
             Field::Resolution => {
                 let index = wrap(self.resolutions.len(), self.resolution_index(), delta);
-                self.config.display.resolution = self.resolutions[index].clone();
+                self.set_resolution(self.resolutions[index].clone());
             }
             Field::OutputScale => {
-                let scale = (self.config.display.output_scale() + delta as f64 * 0.25)
-                    .clamp(MIN_SCALE, MAX_SCALE);
-                self.config.display.scale = (scale * 100.0).round() / 100.0;
+                let scale = (self.current_scale() + delta as f64 * 0.25).clamp(MIN_SCALE, MAX_SCALE);
+                self.set_scale((scale * 100.0).round() / 100.0);
             }
             Field::Profile => {
                 let index = cycle(&Profile::ALL, self.control_index(field), delta);
@@ -761,6 +863,23 @@ fn cycle<T>(options: &[T], index: usize, delta: i32) -> usize {
     wrap(options.len(), index, delta)
 }
 
+fn screen_label(screen: &spectre_ipc::Output) -> String {
+    match screen.current {
+        Some(mode) => format!("{} ({}x{})", screen.name, mode.width, mode.height),
+        None => screen.name.clone(),
+    }
+}
+
+fn place_label(index: usize, count: usize) -> String {
+    if index == 0 {
+        return String::from("Leftmost");
+    }
+    if index + 1 == count {
+        return String::from("Rightmost");
+    }
+    format!("{} from the left", index + 1)
+}
+
 fn wrap(len: usize, index: usize, delta: i32) -> usize {
     if len == 0 {
         return 0;
@@ -785,11 +904,77 @@ mod tests {
             config: Config::default(),
             wallpapers: vec![None],
             resolutions: vec![AUTO.to_owned()],
+            screens: Vec::new(),
+            chosen: 0,
         }
     }
 
     fn mode(width: i32, height: i32, refresh: u32) -> spectre_ipc::Mode {
         spectre_ipc::Mode { width, height, refresh }
+    }
+
+    fn screen(name: &str, modes: Vec<spectre_ipc::Mode>) -> spectre_ipc::Output {
+        let current = modes.first().copied();
+        spectre_ipc::Output { name: name.to_owned(), modes, current, scale: 1.0 }
+    }
+
+    fn two_screens() -> Settings {
+        let mut s = settings();
+        s.set_screens(&[
+            screen("DP-1", vec![mode(2560, 1440, 144), mode(1920, 1080, 60)]),
+            screen("HDMI-A-1", vec![mode(1280, 720, 60)]),
+        ]);
+        s
+    }
+
+    fn fields(section: &Section) -> Vec<Field> {
+        section.rows.iter().map(|row| row.field).collect()
+    }
+
+    #[test]
+    fn one_screen_keeps_the_short_display_page() {
+        let mut s = settings();
+        s.set_screens(&[screen("DP-1", vec![mode(1920, 1080, 60)])]);
+        let display = &s.sections()[0];
+        assert_eq!(fields(display), vec![Field::Resolution, Field::OutputScale]);
+    }
+
+    #[test]
+    fn two_screens_can_be_chosen_and_placed() {
+        let s = two_screens();
+        let display = &s.sections()[0];
+        assert_eq!(
+            fields(display),
+            vec![Field::ScreenChoice, Field::Resolution, Field::OutputScale, Field::ScreenPlace]
+        );
+        assert!(s.resolutions.contains(&String::from("2560x1440@144")));
+    }
+
+    #[test]
+    fn each_screen_keeps_its_own_resolution_and_scale() {
+        let mut s = two_screens();
+        assert!(s.step(Field::Resolution, 1));
+        assert!(s.step(Field::OutputScale, 1));
+        assert!(!s.step(Field::ScreenChoice, 1), "choosing a screen changes nothing on disk");
+        assert_eq!(s.resolutions, vec![String::from("Auto"), String::from("1280x720@60")]);
+        assert!(s.step(Field::Resolution, 1));
+
+        let display = &s.config.display;
+        assert_eq!(display.resolution_for("DP-1"), "2560x1440@144");
+        assert_eq!(display.scale_for("DP-1"), 1.25);
+        assert_eq!(display.resolution_for("HDMI-A-1"), "1280x720@60");
+        assert_eq!(display.scale_for("HDMI-A-1"), 1.0);
+        assert_eq!(display.resolution, "auto", "the default for other screens stays");
+    }
+
+    #[test]
+    fn a_screen_can_move_to_the_left() {
+        let mut s = two_screens();
+        s.step(Field::ScreenChoice, 1);
+        assert!(s.step(Field::ScreenPlace, -1));
+        let names = vec![String::from("DP-1"), String::from("HDMI-A-1")];
+        let ordered = s.config.display.left_to_right(&names);
+        assert_eq!(ordered, vec![String::from("HDMI-A-1"), String::from("DP-1")]);
     }
 
     #[test]
