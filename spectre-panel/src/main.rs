@@ -1083,10 +1083,10 @@ impl CompositorHandler for Panel {
         let Some(index) = self.bar_for_surface(surface) else {
             return;
         };
-        let scale = new_factor.max(1);
+        tracing::debug!(new_factor, "the panel draws at scale 1 and lets the compositor enlarge it");
         let bar = &mut self.bars[index];
-        if scale != bar.scale {
-            bar.scale = scale;
+        if bar.scale != 1 {
+            bar.scale = 1;
             bar.dirty = true;
             self.redraw_if_needed();
         }

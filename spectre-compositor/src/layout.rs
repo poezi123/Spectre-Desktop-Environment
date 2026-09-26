@@ -953,6 +953,45 @@ impl Spectre {
         self.mark_dirty();
     }
 
+    pub fn carry_windows(&mut self, moves: &[(Rectangle<i32, Logical>, Point<i32, Logical>)]) {
+        let areas: Vec<Rectangle<i32, Logical>> = moves.iter().map(|(area, _)| *area).collect();
+        let shift_for = |place: Rectangle<i32, Logical>| -> Option<Point<i32, Logical>> {
+            let home = home_of(place, &areas)?;
+            moves.iter().find(|(area, _)| *area == home).map(|(_, shift)| *shift)
+        };
+        for index in 0..self.workspaces.count() {
+            let Some(space) = self.workspaces.get(index) else {
+                continue;
+            };
+            let mut wanted = Vec::new();
+            for window in space.elements() {
+                let Some(geometry) = space.element_geometry(window) else {
+                    continue;
+                };
+                let Some(location) = space.element_location(window) else {
+                    continue;
+                };
+                let Some(shift) = shift_for(geometry) else {
+                    continue;
+                };
+                if shift != Point::from((0, 0)) {
+                    wanted.push((window.clone(), location + shift));
+                }
+            }
+            if let Some(space) = self.workspaces.get_mut(index) {
+                for (window, location) in wanted {
+                    space.map_element(window, location, false);
+                }
+            }
+        }
+        for (window, location) in self.minimized.iter_mut() {
+            let place = Rectangle::new(*location, window.geometry().size);
+            if let Some(shift) = shift_for(place) {
+                *location += shift;
+            }
+        }
+    }
+
     fn bring_windows_back(&mut self, fallback: &Output) {
         let areas: Vec<Rectangle<i32, Logical>> = self
             .workspaces

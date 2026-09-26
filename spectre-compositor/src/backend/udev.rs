@@ -274,16 +274,30 @@ fn line_up_screens(state: &mut Spectre, shared: &Shared) {
     };
     let names: Vec<String> = outputs.iter().map(|output| output.name()).collect();
     let ordered = state.config.display.left_to_right(&names);
+
+    let mut moves = Vec::new();
+    let mut placed = Vec::new();
     let mut x = 0;
     for name in ordered {
         let Some(output) = outputs.iter().find(|output| output.name() == name) else {
             continue;
         };
-        output.change_current_state(None, None, None, Some((x, 0).into()));
-        state.workspaces.map_output(output, (x, 0).into());
+        if let Some(before) = state.workspaces.output_geometry(output) {
+            let shift = smithay::utils::Point::from((x, 0)) - before.loc;
+            moves.push((before, shift));
+        }
+        placed.push((output.clone(), x));
+        x += logical_width(output);
+    }
+
+    for (output, x) in &placed {
+        output.change_current_state(None, None, None, Some((*x, 0).into()));
+        state.workspaces.map_output(output, (*x, 0).into());
+    }
+    state.carry_windows(&moves);
+    for (output, _) in &placed {
         smithay::desktop::layer_map_for_output(output).arrange();
         state.reflow_output(output);
-        x += logical_width(output);
     }
     state.mark_dirty();
 }
