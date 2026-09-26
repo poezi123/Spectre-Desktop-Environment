@@ -110,6 +110,7 @@ pub struct Spectre {
     pub clipboard_image: Option<std::sync::Arc<Vec<u8>>>,
     pub flash: Option<Instant>,
     pub osd: Option<crate::osd::Osd>,
+    pub screen_copies: Vec<crate::screencopy::Copy>,
     pub region: Option<crate::region::Pick>,
     pub lock_state: smithay::wayland::session_lock::SessionLockManagerState,
     pub lock: Option<crate::lock::Lock>,
@@ -172,6 +173,7 @@ impl Spectre {
         let idle_notifier =
             smithay::wayland::idle_notify::IdleNotifierState::new(dh, loop_handle.clone());
         smithay::wayland::idle_inhibit::IdleInhibitManagerState::new::<Self>(dh);
+        crate::screencopy::make_global(dh);
         smithay::wayland::relative_pointer::RelativePointerManagerState::new::<Self>(dh);
         smithay::wayland::pointer_constraints::PointerConstraintsState::new::<Self>(dh);
         smithay::wayland::viewporter::ViewporterState::new::<Self>(dh);
@@ -255,6 +257,7 @@ impl Spectre {
             clipboard_image: None,
             flash: None,
             osd: None,
+            screen_copies: Vec::new(),
             region: None,
             lock_state,
             lock: None,

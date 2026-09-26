@@ -96,6 +96,7 @@ pub fn run(config: Config) -> anyhow::Result<()> {
         state.start_xwayland();
     }
     tracing::info!(socket = %state.socket_name, seat = %seat_name, "Spectre is up (native)");
+    state.prepare_the_portal();
     state.set_panel_running(state.config.panel.enabled);
     let startup = state.config.general.startup_commands(false);
     for command in startup {
@@ -833,6 +834,7 @@ fn render_crtc(state: &mut Spectre, shared: &Shared, crtc: crtc::Handle) -> bool
         let scale = output.current_scale().fractional_scale();
         let without_cursor = elements.get(cache.cursor_elements()..).unwrap_or(&elements);
         state.serve_screenshot(renderer, &output, without_cursor, mode.size, scale);
+        state.serve_screen_copies(renderer, &output, &elements, cache.cursor_elements(), mode.size);
     }
 
     let Some(surface) = surfaces.get_mut(&crtc) else {

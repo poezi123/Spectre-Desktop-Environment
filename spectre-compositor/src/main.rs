@@ -15,7 +15,9 @@ mod constraints;
 mod idle;
 mod lock;
 mod osd;
+mod portal;
 mod region;
+mod screencopy;
 mod screenshot;
 mod xwayland;
 
