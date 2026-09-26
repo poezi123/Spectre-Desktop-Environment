@@ -1040,13 +1040,14 @@ impl Spectre {
         let layers = layer_map_for_output(&output);
 
         let covered = self.a_window_covers_the_output();
+        let on_screen = pos - output_geo.loc.to_f64();
         let above = layers
-            .layer_under(smithay::wayland::shell::wlr_layer::Layer::Overlay, pos)
+            .layer_under(smithay::wayland::shell::wlr_layer::Layer::Overlay, on_screen)
             .or_else(|| {
                 if covered {
                     return None;
                 }
-                layers.layer_under(smithay::wayland::shell::wlr_layer::Layer::Top, pos)
+                layers.layer_under(smithay::wayland::shell::wlr_layer::Layer::Top, on_screen)
             });
 
         if let Some(layer) = above {
@@ -1081,9 +1082,9 @@ impl Spectre {
         }
 
         let below = layers
-            .layer_under(smithay::wayland::shell::wlr_layer::Layer::Bottom, pos)
+            .layer_under(smithay::wayland::shell::wlr_layer::Layer::Bottom, on_screen)
             .or_else(|| {
-                layers.layer_under(smithay::wayland::shell::wlr_layer::Layer::Background, pos)
+                layers.layer_under(smithay::wayland::shell::wlr_layer::Layer::Background, on_screen)
             })?;
         let loc = layers.layer_geometry(below)?.loc + output_geo.loc;
         below

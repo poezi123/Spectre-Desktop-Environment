@@ -22,7 +22,7 @@ use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::Client;
-use smithay::utils::{Logical, Point, Serial};
+use smithay::utils::{Logical, Point, Rectangle, Serial};
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier};
@@ -85,6 +85,7 @@ impl CompositorHandler for Spectre {
         }
 
         self.popups.commit(surface);
+        self.configure_new_popup(surface);
         self.ensure_initial_configure(surface);
         self.start_launcher_slide(surface);
         self.map_new_window(surface);
@@ -143,6 +144,10 @@ impl XdgShellHandler for Spectre {
         if let Err(err) = self.popups.track_popup(PopupKind::from(surface)) {
             tracing::warn!(?err, "failed to track popup");
         }
+    }
+
+    fn popup_destroyed(&mut self, _surface: PopupSurface) {
+        self.mark_dirty();
     }
 
     fn reposition_request(
@@ -349,6 +354,10 @@ impl WlrLayerShellHandler for Spectre {
         }
     }
 
+    fn new_popup(&mut self, _parent: WlrLayerSurface, popup: PopupSurface) {
+        self.unconstrain_popup(&popup);
+    }
+
     fn layer_destroyed(&mut self, surface: WlrLayerSurface) {
         let mut found = None;
         let mut is_launcher = false;
@@ -548,11 +557,24 @@ impl Spectre {
         self.place_window(window);
     }
 
+    fn configure_new_popup(&mut self, surface: &WlSurface) {
+        let Some(PopupKind::Xdg(popup)) = self.popups.find_popup(surface) else {
+            return;
+        };
+        if popup.is_initial_configure_sent() {
+            return;
+        }
+        if let Err(err) = popup.send_configure() {
+            tracing::warn!(?err, "could not configure a popup");
+        }
+    }
+
     fn unconstrain_popup(&self, popup: &PopupSurface) {
         let Ok(root) = find_popup_root_surface(&PopupKind::Xdg(popup.clone())) else {
             return;
         };
         let Some(window) = self.window_for_surface(&root) else {
+            self.keep_layer_popup_on_screen(&root, popup);
             return;
         };
         let Some(output) = self.workspaces.active().outputs().next().cloned() else {
@@ -572,6 +594,30 @@ impl Spectre {
         popup.with_pending_state(|state| {
             state.geometry = state.positioner.get_unconstrained_geometry(target);
         });
+    }
+}
+
+impl Spectre {
+    fn keep_layer_popup_on_screen(&self, root: &WlSurface, popup: &PopupSurface) {
+        for output in self.outputs() {
+            let map = layer_map_for_output(&output);
+            let Some(layer) = map.layer_for_surface(root, WindowSurfaceType::TOPLEVEL) else {
+                continue;
+            };
+            let Some(place) = map.layer_geometry(layer) else {
+                return;
+            };
+            let Some(screen) = self.workspaces.output_geometry(&output) else {
+                return;
+            };
+            let mut target = Rectangle::from_size(screen.size);
+            target.loc -= place.loc;
+            target.loc -= get_popup_toplevel_coords(&PopupKind::Xdg(popup.clone()));
+            popup.with_pending_state(|state| {
+                state.geometry = state.positioner.get_unconstrained_geometry(target);
+            });
+            return;
+        }
     }
 }
 
