@@ -30,6 +30,23 @@ const DOUBLE_ARROW: [(f32, f32); 10] = [
 
 const DOUBLE_ARROW_LENGTH: f32 = 18.0;
 
+const TEXT_BEAM: [(f32, f32); 12] = [
+    (-3.5, -9.5),
+    (3.5, -9.5),
+    (3.5, -7.7),
+    (1.2, -7.7),
+    (1.2, 7.7),
+    (3.5, 7.7),
+    (3.5, 9.5),
+    (-3.5, 9.5),
+    (-3.5, 7.7),
+    (-1.2, 7.7),
+    (-1.2, -7.7),
+    (-3.5, -7.7),
+];
+
+const TEXT_BEAM_HEIGHT: f32 = 19.0;
+
 const OUTLINE_RATIO: f32 = 1.0 / 14.0;
 
 pub struct CursorImage {
@@ -56,6 +73,11 @@ impl CursorImage {
         Self::from_art(&art, fill, outline, art.origin)
     }
 
+    pub fn text_beam(height: i32, fill: Color, outline: Color) -> Self {
+        let art = Art::from_shape(height, &TEXT_BEAM, TEXT_BEAM_HEIGHT);
+        Self::from_art(&art, fill, outline, art.origin)
+    }
+
     fn from_art(art: &Art, fill: Color, outline: Color, hotspot: (i32, i32)) -> Self {
         let pixels = art.rasterise(fill, outline);
         let buffer = MemoryRenderBuffer::from_slice(
@@ -71,20 +93,22 @@ impl CursorImage {
 }
 
 #[derive(Debug)]
-pub struct ResizeCursors {
+pub struct CursorShapes {
     pub horizontal: CursorImage,
     pub vertical: CursorImage,
     pub falling: CursorImage,
     pub rising: CursorImage,
+    pub text: CursorImage,
 }
 
-impl ResizeCursors {
+impl CursorShapes {
     pub fn new(height: i32, fill: Color, outline: Color) -> Self {
         Self {
             horizontal: CursorImage::double_arrow(height, 0.0, fill, outline),
             vertical: CursorImage::double_arrow(height, 90.0, fill, outline),
             falling: CursorImage::double_arrow(height, 45.0, fill, outline),
             rising: CursorImage::double_arrow(height, -45.0, fill, outline),
+            text: CursorImage::text_beam(height, fill, outline),
         }
     }
 }
@@ -335,6 +359,15 @@ mod tests {
         let upright = CursorImage::double_arrow(24, 90.0, WHITE, BLACK);
         assert!(sideways.size.0 > sideways.size.1);
         assert!(upright.size.1 > upright.size.0);
+    }
+
+    #[test]
+    fn the_text_cursor_is_tall_and_held_at_its_middle() {
+        let image = CursorImage::text_beam(24, WHITE, BLACK);
+        assert!(image.size.1 > image.size.0 * 2);
+        let (x, y) = image.hotspot;
+        assert!((x - image.size.0 / 2).abs() <= 2, "hotspot x {x} of width {}", image.size.0);
+        assert!((y - image.size.1 / 2).abs() <= 2, "hotspot y {y} of height {}", image.size.1);
     }
 
     #[test]

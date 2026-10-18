@@ -9,7 +9,7 @@ mod rounded;
 mod text;
 mod wallpaper;
 
-pub use cursor::{CursorImage, ResizeCursors};
+pub use cursor::{CursorImage, CursorShapes};
 pub use decorations::{Edges, Frame, Part};
 pub use pattern::PatternShader;
 pub use banded::Banded;
@@ -560,18 +560,19 @@ fn on_output(rect: Rectangle<i32, Logical>, area: Rectangle<i32, Logical>) -> Re
 
 fn named_cursor(state: &Spectre, icon: smithay::input::pointer::CursorIcon) -> Option<&CursorImage> {
     use smithay::input::pointer::CursorIcon;
-    let Some(resize) = state.resize_cursors.as_ref() else {
+    let Some(shapes) = state.cursor_shapes.as_ref() else {
         return state.cursor.as_ref();
     };
     match icon {
+        CursorIcon::Text | CursorIcon::VerticalText => Some(&shapes.text),
         CursorIcon::EwResize | CursorIcon::EResize | CursorIcon::WResize | CursorIcon::ColResize => {
-            Some(&resize.horizontal)
+            Some(&shapes.horizontal)
         }
         CursorIcon::NsResize | CursorIcon::NResize | CursorIcon::SResize | CursorIcon::RowResize => {
-            Some(&resize.vertical)
+            Some(&shapes.vertical)
         }
-        CursorIcon::NwseResize | CursorIcon::NwResize | CursorIcon::SeResize => Some(&resize.falling),
-        CursorIcon::NeswResize | CursorIcon::NeResize | CursorIcon::SwResize => Some(&resize.rising),
+        CursorIcon::NwseResize | CursorIcon::NwResize | CursorIcon::SeResize => Some(&shapes.falling),
+        CursorIcon::NeswResize | CursorIcon::NeResize | CursorIcon::SwResize => Some(&shapes.rising),
         _ => state.cursor.as_ref(),
     }
 }

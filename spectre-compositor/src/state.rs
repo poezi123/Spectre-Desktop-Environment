@@ -70,6 +70,8 @@ pub struct Spectre {
     pub data_device_state: DataDeviceState,
     pub primary_selection_state: PrimarySelectionState,
     pub popups: PopupManager,
+    pub protocols: crate::protocols::Protocols,
+    pub output_management: crate::output_management::OutputManagement,
 
     pub seat: Seat<Self>,
     #[allow(dead_code)]
@@ -92,7 +94,7 @@ pub struct Spectre {
     pub panel: Option<u32>,
     pub wallpaper: Option<crate::render::Wallpaper>,
     pub cursor: Option<crate::render::CursorImage>,
-    pub resize_cursors: Option<crate::render::ResizeCursors>,
+    pub cursor_shapes: Option<crate::render::CursorShapes>,
     dirty: bool,
     display_dirty: bool,
     pub text: RefCell<crate::render::TextCache>,
@@ -170,12 +172,14 @@ impl Spectre {
         let data_device_state = DataDeviceState::new::<Self>(dh);
         let primary_selection_state = PrimarySelectionState::new::<Self>(dh);
         let xwayland_shell_state = XWaylandShellState::new::<Self>(dh);
+        let protocols = crate::protocols::Protocols::new(dh, &primary_selection_state);
         let lock_state =
             smithay::wayland::session_lock::SessionLockManagerState::new::<Self, _>(dh, |_| true);
         let idle_notifier =
             smithay::wayland::idle_notify::IdleNotifierState::new(dh, loop_handle.clone());
         smithay::wayland::idle_inhibit::IdleInhibitManagerState::new::<Self>(dh);
         crate::screencopy::make_global(dh);
+        crate::output_management::make_global(dh);
         smithay::wayland::relative_pointer::RelativePointerManagerState::new::<Self>(dh);
         smithay::wayland::pointer_constraints::PointerConstraintsState::new::<Self>(dh);
         smithay::wayland::viewporter::ViewporterState::new::<Self>(dh);
@@ -201,7 +205,7 @@ impl Spectre {
 
         let keybinds = Keybinds::default().merged_with(config.keybinds.clone());
         let cursor = Some(Self::build_cursor(&config));
-        let resize_cursors = Some(Self::build_resize_cursors(&config));
+        let cursor_shapes = Some(Self::build_cursor_shapes(&config));
         let workspaces = Workspaces::new(config.general.workspaces);
 
         Ok(Self {
@@ -225,6 +229,8 @@ impl Spectre {
             data_device_state,
             primary_selection_state,
             popups: PopupManager::default(),
+            protocols,
+            output_management: Default::default(),
             seat,
             seat_name: seat_name.to_owned(),
             pointer,
@@ -244,7 +250,7 @@ impl Spectre {
             panel: None,
             wallpaper: None,
             cursor,
-            resize_cursors,
+            cursor_shapes,
             dirty: true,
             display_dirty: false,
             text: RefCell::new(crate::render::TextCache::new()),
@@ -354,9 +360,9 @@ impl Spectre {
         crate::render::CursorImage::new(config.input.cursor.height(config.display.scale), fill, outline)
     }
 
-    fn build_resize_cursors(config: &Config) -> crate::render::ResizeCursors {
+    fn build_cursor_shapes(config: &Config) -> crate::render::CursorShapes {
         let (fill, outline) = config.input.cursor.colors(Color::hex(0x000000), Color::hex(0xffffff));
-        crate::render::ResizeCursors::new(config.input.cursor.height(config.display.scale), fill, outline)
+        crate::render::CursorShapes::new(config.input.cursor.height(config.display.scale), fill, outline)
     }
 
     pub fn apply_keyboard(&mut self) {
@@ -382,7 +388,7 @@ impl Spectre {
             return;
         }
         self.cursor = Some(Self::build_cursor(&self.config));
-        self.resize_cursors = Some(Self::build_resize_cursors(&self.config));
+        self.cursor_shapes = Some(Self::build_cursor_shapes(&self.config));
         self.mark_dirty();
     }
 
@@ -654,6 +660,7 @@ impl Spectre {
         self.popups.cleanup();
         self.prune_ipc_windows();
         self.publish_desktop_state();
+        self.announce_screens();
         if let Err(err) = self.display_handle.flush_clients() {
             tracing::warn!(?err, "failed to flush clients");
         }

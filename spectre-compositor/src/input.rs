@@ -9,6 +9,7 @@ use smithay::input::pointer::{
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::utils::{Point, SERIAL_COUNTER};
+use smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat;
 use spectre_config::{Action, Keybind, Modifiers, Profile};
 
 use crate::grabs::{resize_icon, MoveGrab, BTN_LEFT, BTN_RIGHT};
@@ -100,6 +101,9 @@ impl Spectre {
                         state.pending_menu_key = Some(sym);
                     }
                     return FilterResult::Intercept(None);
+                }
+                if state.seat.keyboard_shortcuts_inhibited() {
+                    return FilterResult::Forward;
                 }
                 let is_logo =
                     matches!(sym.raw(), keysyms::KEY_Super_L | keysyms::KEY_Super_R);
