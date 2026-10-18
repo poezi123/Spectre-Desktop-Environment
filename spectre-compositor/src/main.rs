@@ -1,6 +1,7 @@
 mod animation;
 mod window_menu;
 mod backend;
+mod capture;
 mod grabs;
 mod handlers;
 mod input;

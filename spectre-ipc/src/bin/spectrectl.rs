@@ -19,7 +19,7 @@ COMMANDS:
     animations <on|off>   Flip the animation kill switch
     reload                Re-read the configuration file
     lock                  Lock the screen
-    pick-screen           Let the user click a screen; prints Monitor: NAME
+    pick-screen           Let the user click a window or screen; prints Window: ID or Monitor: NAME
     quit                  End the session
 ";
 
@@ -74,8 +74,10 @@ fn run(args: &[String]) -> Result<(), String> {
         ("pick-screen", _) => {
             client.send(&Request::PickScreen).map_err(|e| e.to_string())?;
             while let Some(event) = client.recv().map_err(|e| e.to_string())? {
-                if let Event::Picked { screen } = event {
-                    if let Some(name) = screen {
+                if let Event::Picked { screen, window } = event {
+                    if let Some(identifier) = window {
+                        println!("Window: {identifier}");
+                    } else if let Some(name) = screen {
                         println!("Monitor: {name}");
                     }
                     return Ok(());

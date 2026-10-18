@@ -78,7 +78,7 @@ impl Spectre {
                 if state.share_pick.is_some() {
                     let pressed = event.state() == smithay::backend::input::KeyState::Pressed;
                     if pressed && sym.raw() == keysyms::KEY_Escape {
-                        state.finish_share_pick(None);
+                        state.finish_share_pick(None, None);
                     }
                     return FilterResult::Intercept(None);
                 }

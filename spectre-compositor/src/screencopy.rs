@@ -245,7 +245,15 @@ fn fill(
     texture: &smithay::backend::renderer::gles::GlesTexture,
     copy: &Copy,
 ) -> bool {
-    let crop = copy.crop;
+    copy_into(renderer, texture, copy.crop, &copy.buffer)
+}
+
+pub fn copy_into(
+    renderer: &mut GlesRenderer,
+    texture: &smithay::backend::renderer::gles::GlesTexture,
+    crop: Rectangle<i32, Physical>,
+    buffer: &WlBuffer,
+) -> bool {
     let region: Rectangle<i32, Buffer> = Rectangle::new(
         Point::from((crop.loc.x, crop.loc.y)),
         Size::from((crop.size.w, crop.size.h)),
@@ -258,7 +266,7 @@ fn fill(
     };
     let width = crop.size.w as usize;
     let height = crop.size.h as usize;
-    let written = smithay::wayland::shm::with_buffer_contents_mut(&copy.buffer, |start, length, shape| {
+    let written = smithay::wayland::shm::with_buffer_contents_mut(buffer, |start, length, shape| {
         let offset = shape.offset as usize;
         let stride = shape.stride as usize;
         if offset + stride * height > length {
@@ -271,7 +279,7 @@ fn fill(
     written.unwrap_or(false)
 }
 
-fn monotonic_now() -> (u64, u32) {
+pub fn monotonic_now() -> (u64, u32) {
     let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     unsafe {
         libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now);

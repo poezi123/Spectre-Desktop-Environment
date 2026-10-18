@@ -217,6 +217,7 @@ fn draw(
             let without_cursor = elements.get(cache.cursor_elements()..).unwrap_or(&elements);
             state.serve_screenshot(renderer, output, without_cursor, mode.size, scale);
             state.serve_screen_copies(renderer, output, &elements, cache.cursor_elements(), mode.size);
+            state.serve_captures(renderer, output, &elements, cache.cursor_elements());
         }
         elements
     };

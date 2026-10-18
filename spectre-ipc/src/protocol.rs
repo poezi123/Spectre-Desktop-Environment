@@ -27,7 +27,11 @@ pub enum Event {
     State(Desktop),
     ConfigChanged,
     Error { message: String },
-    Picked { screen: Option<String> },
+    Picked {
+        screen: Option<String>,
+        #[serde(default)]
+        window: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -166,6 +170,7 @@ mod tests {
                 modes: vec![Mode { width: 1920, height: 1080, refresh: 60 }],
                 current: Some(Mode { width: 1920, height: 1080, refresh: 60 }),
                 scale: 1.0,
+                on: true,
             }],
         });
         let line = serde_json::to_string(&event).unwrap();

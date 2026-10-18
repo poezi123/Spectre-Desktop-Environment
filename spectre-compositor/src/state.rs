@@ -113,6 +113,10 @@ pub struct Spectre {
     pub flash: Option<Instant>,
     pub osd: Option<crate::osd::Osd>,
     pub screen_copies: Vec<crate::screencopy::Copy>,
+    pub toplevel_list: smithay::wayland::foreign_toplevel_list::ForeignToplevelListState,
+    pub toplevels: Vec<(Window, smithay::wayland::foreign_toplevel_list::ForeignToplevelHandle)>,
+    pub capture_sessions: Vec<crate::capture::Session>,
+    pub capture_frames: Vec<crate::capture::Frame>,
     pub screens_off: Vec<spectre_ipc::Output>,
     pub share_pick: Option<u64>,
     pub region: Option<crate::region::Pick>,
@@ -180,6 +184,7 @@ impl Spectre {
         smithay::wayland::idle_inhibit::IdleInhibitManagerState::new::<Self>(dh);
         crate::screencopy::make_global(dh);
         crate::output_management::make_global(dh);
+        let toplevel_list = crate::capture::make_globals(dh);
         smithay::wayland::relative_pointer::RelativePointerManagerState::new::<Self>(dh);
         smithay::wayland::pointer_constraints::PointerConstraintsState::new::<Self>(dh);
         smithay::wayland::viewporter::ViewporterState::new::<Self>(dh);
@@ -266,6 +271,10 @@ impl Spectre {
             flash: None,
             osd: None,
             screen_copies: Vec::new(),
+            toplevel_list,
+            toplevels: Vec::new(),
+            capture_sessions: Vec::new(),
+            capture_frames: Vec::new(),
             screens_off: Vec::new(),
             share_pick: None,
             region: None,
@@ -661,6 +670,7 @@ impl Spectre {
         self.prune_ipc_windows();
         self.publish_desktop_state();
         self.announce_screens();
+        self.sync_toplevels();
         if let Err(err) = self.display_handle.flush_clients() {
             tracing::warn!(?err, "failed to flush clients");
         }

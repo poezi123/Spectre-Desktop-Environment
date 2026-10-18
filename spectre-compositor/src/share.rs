@@ -22,26 +22,32 @@ pub fn edges(screen: Size<i32, Logical>) -> [Rectangle<i32, Logical>; 4] {
     ]
 }
 
+pub enum Choice {
+    Screen(Rectangle<i32, Logical>),
+    Window(Rectangle<i32, Logical>),
+}
+
 impl Spectre {
     pub fn start_share_pick(&mut self, peer: u64) {
         let outputs = self.outputs();
-        if outputs.len() == 1 {
+        let no_windows = self.toplevels.is_empty();
+        if outputs.len() == 1 && no_windows {
             let only = outputs[0].name();
-            self.answer_share_pick(peer, Some(only));
+            self.answer_share_pick(peer, Some(only), None);
             return;
         }
         if let Some(waiting) = self.share_pick.take() {
-            self.answer_share_pick(waiting, None);
+            self.answer_share_pick(waiting, None, None);
         }
         self.share_pick = Some(peer);
         self.mark_dirty();
     }
 
-    pub fn finish_share_pick(&mut self, screen: Option<String>) {
+    pub fn finish_share_pick(&mut self, screen: Option<String>, window: Option<String>) {
         let Some(peer) = self.share_pick.take() else {
             return;
         };
-        self.answer_share_pick(peer, screen);
+        self.answer_share_pick(peer, screen, window);
         self.mark_dirty();
     }
 
@@ -52,9 +58,9 @@ impl Spectre {
         }
     }
 
-    fn answer_share_pick(&mut self, peer: u64, screen: Option<String>) {
-        tracing::info!(?screen, "a screen was chosen for sharing");
-        self.send_ipc(peer, &Event::Picked { screen });
+    fn answer_share_pick(&mut self, peer: u64, screen: Option<String>, window: Option<String>) {
+        tracing::info!(?screen, ?window, "something was chosen for sharing");
+        self.send_ipc(peer, &Event::Picked { screen, window });
     }
 
     pub fn share_pick_button(&mut self, button: u32, state: ButtonState) {
@@ -62,11 +68,31 @@ impl Spectre {
             return;
         }
         if button != BTN_LEFT {
-            self.finish_share_pick(None);
+            self.finish_share_pick(None, None);
             return;
         }
-        let chosen = self.active_output().map(|output| output.name());
-        self.finish_share_pick(chosen);
+        let mut window = None;
+        if let Some(under) = self.window_under_pointer() {
+            window = self.toplevel_identifier(&under);
+        }
+        let screen = self.active_output().map(|output| output.name());
+        self.finish_share_pick(screen, window);
+    }
+
+    pub fn share_choice(&self, output: &Output) -> Option<Choice> {
+        let screen = self.workspaces.output_geometry(output)?;
+        if self.active_output().as_ref() != Some(output) {
+            return None;
+        }
+        let Some(window) = self.window_under_pointer() else {
+            return Some(Choice::Screen(Rectangle::from_size(screen.size)));
+        };
+        let Some(location) = self.workspaces.active().element_location(&window) else {
+            return Some(Choice::Screen(Rectangle::from_size(screen.size)));
+        };
+        let size = window.geometry().size;
+        let on_screen = Rectangle::new(location - screen.loc, size);
+        Some(Choice::Window(on_screen))
     }
 }
 
@@ -87,15 +113,19 @@ pub fn share_pick_elements(
     let palette = &state.config.theme.palette;
     let whole = Rectangle::from_size(screen.size);
 
-    if state.active_output().as_ref() != Some(output) {
+    let Some(choice) = state.share_choice(output) else {
         let physical: Rectangle<i32, Physical> = whole.to_physical_precise_round(scale);
         let shade = [0.0, 0.0, 0.0, 0.55];
         elements.push(WorkspaceElement::Solid(cache.solid(Slot::Share(0), physical, shade, Kind::Unspecified)));
         return elements;
-    }
+    };
+    let (framed, title) = match choice {
+        Choice::Screen(area) => (area, "Click to share this screen"),
+        Choice::Window(area) => (area, "Click to share this window"),
+    };
 
     let mut text = state.text.borrow_mut();
-    let lines = [("Click to share this screen", 18.0, palette.text), ("Esc cancels", 12.0, palette.text_dim)];
+    let lines = [(title, 18.0, palette.text), ("Esc cancels", 12.0, palette.text_dim)];
     let mut y = screen.size.h / 2 - 24;
     for (words, size, colour) in lines {
         let label = spectre_text::Label::new(words).size(size).color(colour);
@@ -108,8 +138,9 @@ pub fn share_pick_elements(
     }
 
     let accent = palette.accent.sample(0.5).to_premultiplied();
-    for (index, edge) in edges(screen.size).into_iter().enumerate() {
-        let physical: Rectangle<i32, Physical> = edge.to_physical_precise_round(scale);
+    for (index, edge) in edges(framed.size).into_iter().enumerate() {
+        let moved = Rectangle::new(edge.loc + framed.loc, edge.size);
+        let physical: Rectangle<i32, Physical> = moved.to_physical_precise_round(scale);
         let slot = Slot::Share(1 + index as u8);
         elements.push(WorkspaceElement::Solid(cache.solid(slot, physical, accent, Kind::Unspecified)));
     }
