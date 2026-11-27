@@ -1,9 +1,13 @@
 pub mod battery;
+pub mod bluetooth;
 pub mod brightness;
+pub mod network;
 pub mod sound;
 
 pub use battery::Battery;
+pub use bluetooth::Bluetooth;
 pub use brightness::Brightness;
+pub use network::Network;
 pub use sound::Sound;
 
 use std::process::{Command, Stdio};

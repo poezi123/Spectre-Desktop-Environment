@@ -239,6 +239,41 @@ fn draw_item(
                     .family(spectre_text::FontFamily::Monospace),
             );
         }
+        Item::Network { look } => {
+            plate(canvas, rect, hovered, palette, frame.scale);
+            match look {
+                crate::layout::NetLook::Wireless { signal } => {
+                    signal_bars(canvas, rect, *signal, palette, frame.scale);
+                }
+                crate::layout::NetLook::Wired => {
+                    let label = Label::new("lan")
+                        .size(date_size)
+                        .color(palette.text_dim)
+                        .family(spectre_text::FontFamily::Monospace);
+                    centre_label(canvas, text, rect, &label);
+                }
+                crate::layout::NetLook::Offline => {
+                    let label = Label::new("net")
+                        .size(date_size)
+                        .color(palette.accent.sample(0.0))
+                        .family(spectre_text::FontFamily::Monospace);
+                    centre_label(canvas, text, rect, &label);
+                }
+            }
+        }
+        Item::Bluetooth { powered, connected } => {
+            plate(canvas, rect, hovered, palette, frame.scale);
+            let colour = match (*powered, *connected) {
+                (true, true) => palette.text,
+                (true, false) => palette.text_dim,
+                (false, _) => palette.text_muted,
+            };
+            let label = Label::new("bt")
+                .size(date_size)
+                .color(colour)
+                .family(spectre_text::FontFamily::Monospace);
+            centre_label(canvas, text, rect, &label);
+        }
         Item::Clock => {
             if frame.vertical() {
                 let (hours, minutes) = frame.time.split_once(':').unwrap_or((frame.time, ""));
@@ -335,6 +370,26 @@ fn power_icon(canvas: &mut Canvas, rect: Rect, color: Color, scale: i32) {
     }
 
     canvas.fill_rect(Rect::new(cx, cy - radius - scale, scale, radius + scale), color);
+}
+
+fn signal_bars(canvas: &mut Canvas, rect: Rect, signal: u8, palette: &Palette, scale: i32) {
+    let bars = 4;
+    let width = 3 * scale;
+    let gap = 2 * scale;
+    let tallest = 12 * scale;
+    let total = bars * width + (bars - 1) * gap;
+    let left = rect.x + (rect.w - total) / 2;
+    let bottom = rect.y + (rect.h + tallest) / 2;
+    let lit = (signal as i32 * bars + 99) / 100;
+    for bar in 0..bars {
+        let height = tallest * (bar + 1) / bars;
+        let x = left + bar * (width + gap);
+        let colour = match bar < lit {
+            true => palette.text,
+            false => palette.line,
+        };
+        canvas.fill_rect(Rect::new(x, bottom - height, width, height), colour);
+    }
 }
 
 fn plate(canvas: &mut Canvas, rect: Rect, hovered: bool, palette: &Palette, scale: i32) {

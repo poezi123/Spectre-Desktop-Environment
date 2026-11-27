@@ -15,6 +15,8 @@ pub const RESOURCES_HEIGHT: i32 = 30;
 pub const CLOCK_HEIGHT: i32 = 34;
 pub const SOUND_WIDTH: i32 = 92;
 pub const TRAY_WIDTH: i32 = 26;
+pub const NETWORK_WIDTH: i32 = 34;
+pub const BLUETOOTH_WIDTH: i32 = 30;
 pub const BAR_HEIGHT: i32 = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +29,8 @@ pub enum Item {
     Session,
     Sound { percent: u8, muted: bool },
     Battery { percent: u8, charging: bool, low: bool },
+    Network { look: NetLook },
+    Bluetooth { powered: bool, connected: bool },
     Tray { index: usize },
 }
 
@@ -48,10 +52,19 @@ pub struct Measured {
     pub battery: i32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NetLook {
+    Offline,
+    Wired,
+    Wireless { signal: u8 },
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Status {
     pub sound: Option<Sound>,
     pub battery: Option<Battery>,
+    pub network: Option<NetLook>,
+    pub bluetooth: Option<spectre_status::Bluetooth>,
     pub tray: usize,
 }
 
@@ -140,6 +153,13 @@ pub fn layout(
     if let Some(sound) = status.sound {
         let item = Item::Sound { percent: sound.percent, muted: sound.muted };
         push_right(&mut right, &mut edge, item, SOUND_WIDTH);
+    }
+    if let Some(bluetooth) = status.bluetooth {
+        let item = Item::Bluetooth { powered: bluetooth.powered, connected: bluetooth.connected > 0 };
+        push_right(&mut right, &mut edge, item, BLUETOOTH_WIDTH);
+    }
+    if let Some(look) = status.network {
+        push_right(&mut right, &mut edge, Item::Network { look }, NETWORK_WIDTH);
     }
     for index in (0..status.tray).rev() {
         push_right(&mut right, &mut edge, Item::Tray { index }, TRAY_WIDTH);
